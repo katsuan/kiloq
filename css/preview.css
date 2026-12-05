@@ -1,0 +1,278 @@
+/* キロっく：送信プレビュー（LINE のトーク画面に近い枠と、送るカードの見本）と、記録の集計 */
+
+.preview-stack {
+  display: grid;
+  gap: 8px;
+}
+
+/* おくるカード（おくるん）と同じ、LINE のトーク画面に近い枠。開け閉めできるのでキロっくの形のまま */
+.talk-preview {
+  display: grid;
+  gap: 8px;
+  padding: 16px 16px 16px;
+  border-radius: 20px;
+  background: var(--ls-talk-bg);
+}
+
+.talk-preview.is-closed {
+  gap: 8px;
+}
+
+.talk-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.talk-preview-label {
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.talk-preview-head .disclosure-toggle {
+  background: rgba(255, 255, 255, 0.85);
+  color: #33415c;
+}
+
+.talk-preview-note {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.95);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.talk-preview-note.is-warn {
+  padding: 8px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ls-warn);
+  font-weight: 700;
+}
+
+/* 複数カード（カルーセル）は LINE と同じく横スクロール */
+.talk-carousel {
+  display: flex;
+  gap: 8px;
+  margin: 0 -16px;
+  padding: 4px 16px 8px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-padding: 0 16px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.talk-carousel-item {
+  flex: 0 0 86%;
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+.talk-carousel-item .preview-bubble {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  margin: 0;
+}
+
+.preview-bubble-button {
+  display: block;
+  margin: 0 0 6px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ls-accent-strong, var(--ls-accent));
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+/* 横並びのカードは LINE ではいちばん縦長のカードの高さにそろい、下の帯はカードの下に付く */
+.talk-carousel-item .preview-bubble-footer {
+  margin-top: auto;
+}
+
+/* ---- 送るカードの見本（Flex Message と同じ並び） ---- */
+/* 送るカードの見本は、暗い表示でも白い地のまま（LINE のトークの見た目）。字の色も明るい表示の色にする */
+.preview-bubble {
+  --ls-text: #1f1f1c;
+  --ls-subtext: #6b6a63;
+  --kq-secondary: #264653;
+  color: var(--ls-text);
+  padding: 12px;
+  border: 1px solid var(--ls-accent);
+  border-radius: var(--ls-radius-lg);
+  background: #fff;
+  box-shadow: var(--ls-shadow);
+}
+
+.preview-bubble-header {
+  display: grid;
+  gap: 8px;
+  margin: -12px -12px 10px;
+  padding: 10px 12px;
+  border-radius: 16px 16px 10px 10px;
+  background: var(--ls-accent);
+  color: #fff;
+}
+
+.preview-header-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.preview-note-user {
+  text-align: right;
+}
+
+.preview-bubble-title {
+  display: block;
+  width: 100%;
+  margin-top: 2px;
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.preview-exercise {
+  padding: 8px;
+  border: 1px solid var(--ls-accent);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.preview-exercise h4 {
+  margin: 0 0 4px;
+}
+
+.preview-exercise-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.preview-exercise-rm {
+  color: var(--kq-secondary);
+  font-size: 0.86rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.preview-sets {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.preview-set-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 1.4em;
+  color: var(--kq-secondary);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.preview-set-number {
+  flex: 0 0 18px;
+  color: var(--ls-subtext);
+  font-size: 0.72rem;
+  text-align: right;
+}
+
+.preview-set-main {
+  flex: 1;
+}
+
+.preview-rm-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: #e92b2b;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.preview-exercise-note {
+  color: var(--ls-subtext);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.preview-bubble-footer {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--ls-accent);
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* ---- 種目ごとの集計（プレビューの下の開閉と、履歴の中） ---- */
+.stats-list {
+  display: grid;
+  gap: 8px;
+}
+
+.summary-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 16px;
+  border: 1px solid var(--ls-line);
+  border-radius: var(--ls-radius-lg);
+  background: var(--ls-surface);
+  box-shadow: var(--ls-shadow);
+}
+
+.summary-card-main {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.summary-name {
+  color: var(--ls-text);
+  font-size: 0.98rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.summary-inline-meta {
+  color: var(--ls-text);
+  opacity: 0.7;
+  font-size: 0.8rem;
+  font-weight: 550;
+  line-height: 1.2;
+}
+
+.summary-value {
+  flex: 0 0 auto;
+  font-size: 0.98rem;
+  font-weight: 700;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* デバッグ用の Flex JSON */
+.json-preview {
+  margin: 0;
+  overflow: auto;
+  color: #1d3557;
+  font-size: 0.86rem;
+  line-height: 1.55;
+}
