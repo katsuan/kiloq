@@ -1,0 +1,2458 @@
+// キロっく（kiloQ）：入口。画面（入力・送信プレビュー・履歴・シート）を作り、ボタン・入力を受け、部品（js/）をつなぐ。
+// index.html から読む（type="module"）。ファイルの一覧は README
+import {
+  buildWorkoutFlexMessage as buildWorkoutFlexPayload
+} from "./js/card.js?v=202612052241";
+import {
+  MENU_PRESETS
+} from "./js/catalog.js?v=202612052241";
+import {
+  renderButton,
+  renderChip,
+  renderDisclosureToggle,
+  renderEmpty,
+  renderField,
+  renderSheet,
+  renderStartButton,
+  lineIcon
+} from "./js/components.js?v=202612052241";
+import {
+  buildSampleWorkout,
+  mockRanking
+} from "./js/fixtures.js?v=202612052241";
+import {
+  cssEscape,
+  escapeHtml,
+  formatLocaleMetric
+} from "./js/format.js?v=202612052241";
+import {
+  buildHistoryCsv
+} from "./js/history-csv.js?v=202612052241";
+import {
+  amountLabel,
+  LANDMARKS,
+  weightLabel
+} from "./js/lifted.js?v=202612052241";
+import {
+  buildLineAppUrl,
+  getLiffEnvironment,
+  initLiff as initializeLiffState,
+  loadCachedProfile,
+  loginWithLine,
+  safelyGetLiffContext
+} from "./js/liff.js?v=202612052241";
+import {
+  encodeBase64Url,
+  packWorkoutDraft,
+  readPackedWorkout,
+  unpackWorkoutDraft
+} from "./js/link.js?v=202612052241";
+import {
+  deepClone,
+  generateId,
+  getTodayLocalDate,
+  seasonal
+} from "./js/page.js?v=202612052241";
+import {
+  APP_CONFIG,
+  DEFAULT_THEME,
+  DEFAULT_USER,
+  FEATURE_FLAGS,
+  MAX_HISTORY_ITEMS,
+  MAX_MENUS,
+  STORAGE_KEYS
+} from "./js/settings.js?v=202612052241";
+import { NAMES } from "./js/names.js?v=202612052241";
+import {
+  createApiWorkoutRepository,
+  createLocalStorageMenuRepository,
+  createLocalStorageWorkoutRepository,
+  loadLifted,
+  saveLifted
+} from "./js/store.js?v=202612052241";
+import {
+  startOfWeek,
+  weekStreak
+} from "./js/streak.js?v=202612052241";
+import {
+  applyTheme,
+  getFlexTheme as buildFlexTheme,
+  loadThemePreference,
+  normalizeHexColor,
+  saveThemePreference
+} from "./js/theme.js?v=202612052241";
+import {
+  buildMenuFromWorkout,
+  calculateWorkout,
+  countNamedExercises,
+  createEmptyExercise,
+  createEmptySet,
+  createEmptyWorkout,
+  createWorkoutFromMenu,
+  expandMenuPreset,
+  findPreviousSets,
+  getDefaultWorkoutTitle,
+  getNamedExercises,
+  hasEstimated1rm,
+  hasNoSetInput,
+  hydrateWorkout,
+  isFilledSet,
+  isMaxRmSet,
+  resolveWorkoutTitle,
+  sanitizeWorkout as sanitizeWorkoutModel,
+  setsFromPrevious,
+  TEXT_LIMITS
+} from "./js/workout.js?v=202612052241";
+import {
+  renderBubbleCarousel,
+  renderExerciseStatCard,
+  renderRankingCard,
+  renderWorkoutExerciseStats
+} from "./js/view-preview.js?v=202612052241";
+import {
+  applyCatalogToExercise,
+  getDefaultExpandedExerciseId,
+  getUserInitial,
+  renderExercisePicker,
+  renderExerciseSummary,
+  renderSampleMenuRow,
+  renderMenuRow,
+  renderSetRow,
+  stepSetValue
+} from "./js/view-input.js?v=202612052241";
+import {
+  copyText,
+  createShareSnapshot,
+  formatKg,
+  formatShortDate,
+  historyMonthKey,
+  historyMonthLabel,
+  isDebugModeEnabled,
+  isNamed,
+  isRankingEnabled,
+  loadPreviewOpen,
+  renderStreak,
+  savePreviewOpen,
+  setPanelVisibility,
+  showLatestWeeks,
+  takeUrlParam
+} from "./js/helpers.js?v=202612052241";
+
+(function () {
+
+  const appState = {
+    activeTab: "input",
+    workout: null,
+    rankingPeriod: "week",
+    rankingData: null,
+    history: [],
+    lifted: null, // これまでに持ち上げた重さの合計（js/lifted.js。記録を消しても減らさない）
+    menus: [],
+    ui: {
+      openJsonPreview: false,
+      previewOpen: loadPreviewOpen(),
+      metricsOpen: false,
+      suppressScrollSpyUntil: 0,
+      expandedExerciseId: null,
+      memoOpenExerciseIds: {},
+      settingsModalOpen: false,
+      // トレーニングメニュー（テンプレート）のシート。menuName は「保存する名前」の入力中の値
+      menuModalOpen: false,
+      menuName: "",
+      openHistoryIds: {},
+      // 履歴の月ごとのまとまり（"2026-10" → 開いているか）。まだ触っていない月は、いちばん新しい月だけ開く
+      openHistoryMonths: {}
+    },
+    theme: Object.assign({}, DEFAULT_THEME),
+    liff: {
+      initialized: false,
+      ready: false,
+      previewOnly: true,
+      shareAvailable: false,
+      profile: Object.assign({}, DEFAULT_USER),
+      context: null,
+      error: null
+    }
+  };
+
+  const elements = {};
+
+  const LocalStorageWorkoutRepository = createLocalStorageWorkoutRepository(hydrateWorkout);
+  const ApiWorkoutRepository = createApiWorkoutRepository(resolveGroupKey, mockRanking);
+  const MenuRepository = createLocalStorageMenuRepository();
+
+  // 送り先を選んでいるあいだにもう一度押されても、送る画面は1つだけ
+  let sharing = false;
+  // 見出しの右の本人のアイコン（shared/line-me.js の mount の返事。読めなければ null）と、LIFF を起こし終えた約束
+  let lineMe = null;
+  let liffDone = () => {};
+  const liffReadyPromise = new Promise((resolve) => {
+    liffDone = resolve;
+  });
+
+  document.addEventListener("DOMContentLoaded", initApp);
+
+  // はじめに動かす：設定・作りかけ・履歴・メニューを読み、画面を作り、LINE とつなぐ（つながらないときも使える）
+  async function initApp() {
+    cacheElements();
+    bindEvents();
+    document.title = document.title || NAMES.en;
+
+    appState.theme = loadThemePreference();
+    applyTheme(appState.theme.baseColor);
+    appState.liff.profile = loadCachedProfile();
+    appState.workout = createEmptyWorkout();
+    const resumed = restoreLocalDraft();
+    appState.history = loadWorkoutHistory();
+    syncLiftedTotal(); // はじめて開いたときは、今ある記録の分を1回だけ数える
+    appState.menus = MenuRepository.loadAll();
+    syncWorkoutUser();
+    if (isRankingEnabled()) {
+      appState.rankingData = await getRanking();
+    }
+
+    // 見出しの右に本人のアイコン（つづく・しょくじと同じ見た目。Q キットの shared/line-me.js）。
+    // 押すと「あなたの記録」と設定のシート。キロっくはボットにつながないので、ボットの行・送っていない数は出さない。
+    // ブラウザ版でも出す（設定を開くため。ログインしていないので灰色のふち）
+    lineMe = window.QLineMe
+      ? window.QLineMe.mount({
+          liffId: APP_CONFIG.LIFF_ID,
+          show: true,
+          bot: false,
+          ready: liffReadyPromise,
+          initial: isNamed(appState.liff.profile) ? { name: appState.liff.profile.displayName, picture: appState.liff.profile.pictureUrl || "" } : null,
+          onOpen: openSettingsSheet
+        })
+      : null;
+    renderShell();
+    renderInput();
+    renderPreview();
+    renderHistory();
+    if (isRankingEnabled()) {
+      renderRanking();
+    }
+
+    const liffResult = await initLiff();
+    liffDone();
+    // 知らせは1つずつなので、LINE とつながらない知らせを先に出し、下の「元に戻す」「新しく作る」のある知らせで上書きする
+    if (!liffResult.ready) {
+      notify(
+        isDebugModeEnabled()
+          ? "共有機能を使えないため、プレビュー中心で起動しました。デバッグ用のJSON確認は利用できます。"
+          : "ここでは見本だけ。送るときは LINE 版で。",
+        "warn"
+      );
+    }
+    // ログインの行き来・LINE アプリへ移る前に入れていた記録を戻す（そちらがあれば、前回の続きより先）
+    if (!restoreCarriedDraft() && resumed) {
+      showResumed();
+    }
+    // 読み終えた URL の ?〜（?draft=・?menu= を読んだあと）を片づける（ほかのツールと同じ。LIFF・ログインの戻りの印は残す）
+    if (window.LineShareLiff) window.LineShareLiff.tidyUrl();
+
+    syncWorkoutUser();
+    renderInput();
+    renderShell();
+    renderPreview();
+  }
+
+  // よく使う画面の部品を elements に覚える
+  function cacheElements() {
+    elements.statusFallback = document.getElementById("status-fallback");
+    elements.tabNav = document.getElementById("tab-nav");
+    elements.tabButtons = Array.from(elements.tabNav.querySelectorAll("[data-tab]"));
+    elements.tabInput = document.getElementById("tab-input");
+    elements.tabPreview = document.getElementById("tab-preview");
+    elements.tabHistory = document.getElementById("tab-history");
+    elements.tabRanking = document.getElementById("tab-ranking");
+    elements.tabRankingButton = document.getElementById("tab-button-ranking");
+    elements.actionBar = document.getElementById("action-bar");
+    elements.goalBar = document.getElementById("goal-bar");
+    elements.copyJsonButton = document.getElementById("copy-json-button");
+    elements.shareButton = document.getElementById("share-button");
+    elements.lineHelp = document.getElementById("line-help");
+  }
+
+  // 押す・入力・スクロール・開け閉めを受けるしかけを付ける
+  function bindEvents() {
+    document.addEventListener("click", handleClick);
+    // 下の送信バーの高さを測り、本文の下の余白にする（案内が出る・消えるたびに高さが変わる）
+    if (elements.actionBar) {
+      // 下の送る帯の高さを測り、本文の下の余白（--action-bar-height）にする
+      const syncActionBarHeight = function () {
+        document.documentElement.style.setProperty("--action-bar-height", elements.actionBar.offsetHeight + "px");
+      };
+      syncActionBarHeight();
+      if (typeof ResizeObserver === "function") {
+        new ResizeObserver(syncActionBarHeight).observe(elements.actionBar);
+      } else {
+        window.addEventListener("resize", syncActionBarHeight);
+      }
+    }
+    // 開閉（<details> の ls-fold）の開け閉めを覚えておき、描き直しても戻らないようにする（toggle は伝わらないので capture で受ける）
+    document.addEventListener("toggle", rememberFoldState, true);
+    document.addEventListener("input", handleInput);
+    document.addEventListener("change", handleInput);
+    window.addEventListener("scroll", syncActiveTabToScroll, { passive: true });
+    window.addEventListener("resize", syncActiveTabToScroll);
+  }
+
+  // data-fold="metrics"（この記録の集計）・"json"（デバッグ）・data-history-month（履歴の月）
+  function rememberFoldState(event) {
+    const fold = event.target;
+    if (!fold || !fold.dataset) {
+      return;
+    }
+    if (fold.dataset.historyMonth) {
+      appState.ui.openHistoryMonths[fold.dataset.historyMonth] = fold.open;
+    } else if (fold.dataset.fold === "metrics") {
+      appState.ui.metricsOpen = fold.open;
+    } else if (fold.dataset.fold === "json") {
+      appState.ui.openJsonPreview = fold.open;
+    }
+  }
+
+  // LINE とつないで（LIFF）、その結果を appState.liff に入れて返す
+  async function initLiff() {
+    const nextState = await initializeLiffState({
+      cachedProfile: appState.liff.profile
+    });
+    appState.liff = Object.assign({}, appState.liff, nextState);
+    return appState.liff;
+  }
+
+  // 表示設定の色を変えて、画面と端末に入れる（色でなければ何もしない）
+  function updateTheme(baseColor) {
+    const normalizedColor = normalizeHexColor(baseColor);
+    if (!normalizedColor) {
+      return;
+    }
+    appState.theme.baseColor = normalizedColor;
+    applyTheme(normalizedColor);
+    saveThemePreference(appState.theme);
+  }
+
+  // 表示設定の色を初めの色にもどす
+  function resetTheme() {
+    appState.theme = Object.assign({}, DEFAULT_THEME);
+    applyTheme(appState.theme.baseColor);
+    saveThemePreference(appState.theme);
+  }
+
+  // いまの色から、送るカードの色を返す
+  function getFlexTheme() {
+    const baseColor =
+      appState.theme && appState.theme.baseColor ? appState.theme.baseColor : DEFAULT_THEME.baseColor;
+    return buildFlexTheme(baseColor);
+  }
+
+  // 入力中の記録から、id の種目を探して返す
+  function findExercise(exerciseId) {
+    return appState.workout.exercises.find(function (item) {
+      return item.exerciseId === exerciseId;
+    });
+  }
+
+  // 入力・プレビュー・タブをまとめて描き直す（ワークアウト全体が変わったとき）
+  function renderWorkoutViews() {
+    renderInput();
+    renderPreview();
+    renderShell();
+  }
+
+  // 種目を選んだとき、まだ何も入れていなければ、前回のその種目のセット（重さ・回数）を入れておく。
+  // 入れたら知らせ、「元に戻す」で空にもどせる。入れたら true
+  function fillPreviousSets(exercise) {
+    if (!exercise || !hasNoSetInput(exercise)) {
+      return false;
+    }
+    const previous = findPreviousSets(LocalStorageWorkoutRepository.loadAll(), exercise, appState.workout.workoutId);
+    if (!previous) {
+      return false;
+    }
+    const before = exercise.sets;
+    exercise.sets = setsFromPrevious(previous);
+    const when = previous.date ? formatPreviousDate(previous.date) : "前回";
+    notify(when + "の「" + exercise.name + "」" + previous.sets.length + "セットを入れました。", "info", function () {
+      const target = findExercise(exercise.exerciseId);
+      if (target) {
+        target.sets = before;
+        touchWorkout();
+        renderWorkoutViews();
+      }
+    });
+    return true;
+  }
+
+  // 「2026-11-20」→「前回（11/20）」
+  function formatPreviousDate(date) {
+    const m = String(date).match(/^\d{4}-(\d{2})-(\d{2})/);
+    return m ? "前回（" + Number(m[1]) + "/" + Number(m[2]) + "）" : "前回";
+  }
+
+  // 種目を最後に足して開く（catalogId を渡すと、その種目を選んだ形で）
+  function addExercise(catalogId) {
+    const exercise = createEmptyExercise();
+    if (catalogId) {
+      applyCatalogToExercise(exercise, catalogId);
+      fillPreviousSets(exercise);
+    }
+    appState.workout.exercises.push(exercise);
+    appState.activeTab = "input";
+    appState.ui.expandedExerciseId = exercise.exerciseId;
+    touchWorkout();
+    renderWorkoutViews();
+    scrollToExerciseCard(exercise.exerciseId);
+  }
+
+  // 種目を、afterExerciseId の種目のすぐ下に足して開く
+  function insertExerciseAfter(afterExerciseId, catalogId) {
+    const exercise = createEmptyExercise();
+    if (catalogId) {
+      applyCatalogToExercise(exercise, catalogId);
+      fillPreviousSets(exercise);
+    }
+
+    const nextExercises = appState.workout.exercises.slice();
+    const insertIndex = nextExercises.findIndex(function (item) {
+      return item.exerciseId === afterExerciseId;
+    });
+
+    if (insertIndex === -1) {
+      addExercise(catalogId);
+      return;
+    }
+
+    nextExercises.splice(insertIndex + 1, 0, exercise);
+    appState.workout.exercises = nextExercises;
+    appState.activeTab = "input";
+    appState.ui.expandedExerciseId = exercise.exerciseId;
+    touchWorkout();
+    renderWorkoutViews();
+    scrollToExerciseCard(exercise.exerciseId);
+  }
+
+  // 消すときは確かめずにすぐ消し、トーストの「元に戻す」で戻せるようにする（Q のツール共通）
+  function removeExercise(exerciseId) {
+    const exercise = findExercise(exerciseId);
+    const undo = undoInputChange();
+    if (appState.workout.exercises.length === 1) {
+      appState.workout.exercises = [createEmptyExercise()];
+      appState.ui.expandedExerciseId = appState.workout.exercises[0].exerciseId;
+    } else {
+      appState.workout.exercises = appState.workout.exercises.filter(function (exercise) {
+        return exercise.exerciseId !== exerciseId;
+      });
+      if (appState.ui.expandedExerciseId === exerciseId) {
+        appState.ui.expandedExerciseId = appState.workout.exercises[0]
+          ? appState.workout.exercises[0].exerciseId
+          : "";
+      }
+    }
+    delete appState.ui.memoOpenExerciseIds[exerciseId];
+    touchWorkout();
+    renderWorkoutViews();
+    notify("" + (exercise && exercise.name ? "「" + exercise.name + "」" : "種目") + "を消しました。", "info", undo);
+  }
+
+  // 種目にセットを1つ足す（前のセットの重さ・回数を引きつぐ）
+  function addSet(exerciseId) {
+    const exercise = findExercise(exerciseId);
+    if (!exercise) {
+      return;
+    }
+    // 直前のセットの重さ・回数を引き継ぎ、−／＋で微調整するだけで入力できるようにする
+    const lastSet = exercise.sets[exercise.sets.length - 1];
+    const newSet = createEmptySet();
+    if (lastSet) {
+      newSet.weight = lastSet.weight;
+      newSet.reps = lastSet.reps;
+    }
+    exercise.sets.push(newSet);
+    appState.ui.expandedExerciseId = exerciseId;
+    touchWorkout();
+    renderInput();
+    renderPreview();
+  }
+
+  // 種目のセットを1つ消す（「元に戻す」で戻せる）
+  function removeSet(exerciseId, setId) {
+    const exercise = findExercise(exerciseId);
+    if (!exercise) {
+      return;
+    }
+
+    const undo = undoInputChange();
+    if (exercise.sets.length === 1) {
+      exercise.sets = [createEmptySet()];
+    } else {
+      exercise.sets = exercise.sets.filter(function (set) {
+        return set.setId !== setId;
+      });
+    }
+    appState.ui.expandedExerciseId = exerciseId;
+    touchWorkout();
+    renderInput();
+    renderPreview();
+    notify("セットを消しました。", "info", undo);
+  }
+
+  // 種目えらびの部位の絞りこみを変える
+  function updateExerciseSelectionMuscle(exerciseId, muscle) {
+    const exercise = findExercise(exerciseId);
+    if (!exercise) {
+      return;
+    }
+    exercise.selectionMuscle = muscle;
+    appState.ui.expandedExerciseId = exerciseId;
+    renderInput();
+  }
+
+  // 種目の一覧から種目を選ぶ
+  function chooseExerciseCatalog(exerciseId, catalogId) {
+    const exercise = findExercise(exerciseId);
+    if (!exercise) {
+      return;
+    }
+    applyCatalogToExercise(exercise, catalogId);
+    fillPreviousSets(exercise);
+    appState.ui.expandedExerciseId = exerciseId;
+    touchWorkout();
+    renderInput();
+    renderPreview();
+  }
+
+  // 一覧にない種目を、自由に名前を入れる形にする
+  function startCustomExercise(exerciseId) {
+    const exercise = findExercise(exerciseId);
+    if (!exercise) {
+      return;
+    }
+    exercise.catalogId = "";
+    exercise.isCustom = true;
+    exercise.primaryMuscle = exercise.selectionMuscle || exercise.primaryMuscle || "";
+    exercise.name = "";
+    appState.ui.expandedExerciseId = exerciseId;
+    touchWorkout();
+    renderInput();
+    renderPreview();
+  }
+
+  // 種目のカードを開く・たたむ（開くのは1つだけ）
+  function toggleExercisePanel(exerciseId) {
+    appState.ui.expandedExerciseId =
+      appState.ui.expandedExerciseId === exerciseId ? "" : exerciseId;
+    renderInput();
+  }
+
+  // 種目のメモの欄を開く・たたむ
+  function toggleExerciseMemo(exerciseId) {
+    appState.ui.memoOpenExerciseIds[exerciseId] = !isExerciseMemoOpen(exerciseId);
+    appState.ui.expandedExerciseId = exerciseId;
+    renderInput();
+  }
+
+  // 入力中の記録から送るカードを作る（いまの色・履歴の前回つき）
+  function buildWorkoutFlexMessage(workout) {
+    return buildWorkoutFlexPayload(workout, getFlexTheme(), resolveGroupKey, appState.history);
+  }
+
+  // 送れる形か確かめる。{ valid, errors, workout: 送る形にした記録 } を返す
+  function validateWorkout(workout) {
+    const errors = [];
+    const calculatedWorkout = calculateWorkout(workout);
+    const sanitizedWorkout = sanitizeWorkout(workout);
+
+    if (!sanitizedWorkout.date) {
+      errors.push("日付を入れると送れます。");
+    }
+
+    calculatedWorkout.exercises.forEach(function (exercise, index) {
+      const hasValidSet = (exercise.sets || []).some(isFilledSet);
+      if (hasValidSet && !(exercise.name || "").trim()) {
+        errors.push("種目" + (index + 1) + "の名前を入れると送れます。");
+      }
+    });
+
+    // 名前がないだけのときは、そちらの知らせだけにする
+    if (!sanitizedWorkout.exercises.length && !errors.length) {
+      errors.push("種目とセットを1つ以上入れると送れます。");
+    }
+
+    return {
+      valid: errors.length === 0,
+      errors: errors,
+      workout: sanitizedWorkout
+    };
+  }
+
+  // 記録を履歴に残す（いまは端末に）
+  async function saveWorkout(workout) {
+    const repository = getWorkoutRepository();
+    return repository.save(workout);
+  }
+
+  // 記録を残す入れ物（端末かサーバー）を返す
+  function getWorkoutRepository() {
+    if (FEATURE_FLAGS.enableApiAdapter) {
+      return ApiWorkoutRepository;
+    }
+    return LocalStorageWorkoutRepository;
+  }
+
+  // 端末の履歴を全部読んで返す
+  function loadWorkoutHistory() {
+    return LocalStorageWorkoutRepository.loadAll();
+  }
+
+  // いまの入力を覚えておき、「元に戻す」で戻す関数を返す（消す・入れ替える前に呼ぶ）
+  function undoInputChange() {
+    const saved = deepClone(appState.workout);
+    const savedExpandedId = appState.ui.expandedExerciseId;
+    return function () {
+      appState.workout = saved;
+      appState.ui.expandedExerciseId = savedExpandedId;
+      appState.activeTab = "input";
+      renderWorkoutViews();
+      notify("元に戻しました。", "info");
+    };
+  }
+
+  // 入力を入れかえて、最初の種目を開く
+  function setWorkout(workout) {
+    appState.workout = workout;
+    appState.ui.expandedExerciseId = workout.exercises[0] ? workout.exercises[0].exerciseId : "";
+  }
+
+  // 入力中の内容を別のもの（履歴・メニュー・サンプル・空）に入れ替える。最初の種目を開いて入力タブへ。
+  // 種目を入力していたときは、確かめる代わりにトーストの「元に戻す」で前の入力に戻せる
+  function replaceWorkout(workout, message) {
+    const undo = countNamedExercises(appState.workout) > 0 ? undoInputChange() : null;
+    setWorkout(workout);
+    syncWorkoutUser();
+    appState.activeTab = "input";
+    renderWorkoutViews();
+    notify(message, "info", undo);
+  }
+
+  // 履歴の記録を入力に入れる（入力中の種目があれば「元に戻す」で戻せる）
+  function restoreWorkout(workoutId) {
+    const restored = LocalStorageWorkoutRepository.findById(workoutId);
+    if (!restored) {
+      notify("選択した履歴が見つかりませんでした。", "warn");
+      return;
+    }
+    replaceWorkout(hydrateWorkout(restored), "前の記録を入れました。重さ・回数を直して送れます。");
+  }
+
+  // 「カードでおくるん」を押したとき。送り先を選んでいるあいだにもう一度押されても、送る画面は1つだけ
+  async function shareWorkout(workout) {
+    if (sharing) {
+      return;
+    }
+    sharing = true;
+    try {
+      await shareWorkoutOnce(workout);
+    } finally {
+      sharing = false;
+    }
+  }
+
+  // 送る：形を確かめ、カードを作って送り先を選ぶ。送れたら履歴に残し、続けて送る・閉じるのシート
+  async function shareWorkoutOnce(workout) {
+    const validation = validateWorkout(workout);
+    if (!validation.valid) {
+      notify(validation.errors.join(" "), "error");
+      appState.activeTab = "input";
+      renderInput(); // 名前のない種目の下に、赤い字の知らせを出す
+      renderShell();
+      return;
+    }
+
+    const shareableWorkout = createShareSnapshot(validation.workout);
+    const message = buildWorkoutFlexMessage(shareableWorkout);
+
+    if (!appState.liff.ready || !appState.liff.shareAvailable) {
+      await showUnsendable(message);
+      return;
+    }
+
+    try {
+      // 送り先選びは Q キットの LineShareLiff.share（二度押しでも1回だけ開く・送れたかの見方がほかのツールと同じ）
+      const result = window.LineShareLiff ? await window.LineShareLiff.share([message]) : await window.liff.shareTargetPicker([message]);
+      if (result) {
+        await afterShared(shareableWorkout, message);
+      } else {
+        notify("送るのをやめました。入れた記録は残っています。", "info");
+      }
+    } catch (error) {
+      console.error("shareTargetPicker failed:", error);
+      appState.activeTab = "preview";
+      appState.ui.openJsonPreview = isDebugModeEnabled();
+      renderShell();
+      renderPreview();
+      notify(
+        isDebugModeEnabled()
+          ? "共有でエラーが発生しました。デバッグ用にFlex JSONプレビューへ切り替えています。"
+          : "送れませんでした。少し待って、もう一度押してね。",
+        "error"
+      );
+    }
+  }
+
+  // 送れない（ブラウザ版・shareTargetPicker が使えない）とき：送る見本のタブを出して、送り方を知らせる（デバッグなら Flex JSON をコピー）
+  async function showUnsendable(message) {
+    appState.activeTab = "preview";
+    appState.ui.openJsonPreview = isDebugModeEnabled();
+    renderShell();
+    renderPreview();
+    if (isDebugModeEnabled()) {
+      const copied = await copyText(JSON.stringify(message, null, 2));
+      if (copied) {
+        notify(
+          "shareTargetPicker が使えないため、デバッグ用に Flex JSON をコピーしました。",
+          "warn"
+        );
+      } else {
+        notify(
+          "shareTargetPicker が使えないため、デバッグ用に Flex JSON プレビューを表示しています。",
+          "warn"
+        );
+      }
+    } else {
+      notify("ブラウザ版では送れません。下の「ログインして送る」か「LINE 版で開く」から送れます。", "warn");
+    }
+  }
+
+  // 送れたあと：履歴に残し（あふれた古い記録は「控えを保存」を出す）、作りかけを片づけ、続けて送る・閉じるを出す
+  async function afterShared(shareableWorkout, message) {
+    // 履歴に残すのは送れたときだけ（送るのをやめた記録が、履歴・次の「前回」に入らないように）
+    // いっぱいのときは、いちばん古い記録があふれて消える。消えた記録は、あとで控えを保存できるように覚えておく
+    const before = appState.history.slice();
+    await saveWorkout(shareableWorkout);
+    appState.history = loadWorkoutHistory();
+    const liftedBefore = liftedTotal();
+    syncLiftedTotal();
+    const reached = milestones ? milestones.newlyPassed(liftedBefore, liftedTotal()) : null;
+    // 送ったあとのシートの見出し：今日の重さ（「今日 5,400 kg ＝ 🐘 ゾウ 0.9 頭分」）と、越えた目じるし
+    const sentLine = weightLine(shareableWorkout);
+    const sentTitle = "送りました" + (sentLine ? "　" + sentLine : "") + (reached ? "　" + milestones.passedTitle(reached) : "");
+    const kept = new Set(appState.history.map((item) => item.workoutId));
+    const dropped = before.filter((item) => !kept.has(item.workoutId));
+    renderHistory();
+    renderShell();
+    // 送った記録は、次に開いたときの「前回の続き」にしない
+    sentDraft = JSON.stringify(packWorkoutDraft(appState.workout));
+    keepLocalDraft();
+    renderGoalBar(); // 送った記録はもう合計に入ったので、入力中のぶんとして足さない
+    // 送ったあと：続けて別のトークにも・閉じる・もう少し作る（Q キット）
+    if (window.LineShareUI && typeof window.LineShareUI.afterSent === "function") {
+      window.LineShareUI.afterSent({
+        title: sentTitle,
+        // 「続けて別のトークにも送る」：同じカードを、もう一度送り先を選んで送る。送れたら true
+        resend: async function () {
+          return Boolean(window.LineShareLiff ? await window.LineShareLiff.share([message]) : await window.liff.shareTargetPicker([message]));
+        }
+      });
+    } else {
+      notify(sentLine || reached ? sentTitle : seasonal("送りました。"), "info");
+    }
+    if (dropped.length) {
+      const name = [formatShortDate(dropped[0].date), String(dropped[0].title || "").trim()].filter(Boolean).join(" ");
+      window.setTimeout(function () {
+        if (window.LineShareUI && typeof window.LineShareUI.toast === "function") {
+          window.LineShareUI.toast("履歴がいっぱいなので、いちばん古い記録" + (name ? "（" + name + "）" : "") + "を消しました。", {
+            actionLabel: "控えを保存",
+            onAction: function () {
+              void downloadHistory("", dropped);
+            },
+            ms: 9000
+          });
+        }
+      }, 600);
+    }
+  }
+
+  // ---- これまでに持ち上げた重さの合計と、重さの目じるし（計算と見た目は Q キットの shared/milestones.js。目じるしと重さの書き方は js/lifted.js） ----
+  // Q キットが読めなかったとき（電波がないなど）は、合計も目じるしも出さない（記録・送るはそのまま使える）
+  const milestones = window.QMilestones ? window.QMilestones.create({ marks: LANDMARKS, amount: amountLabel, markValue: weightLabel }) : null;
+
+  // 履歴（送った記録）のうち、まだ数えていない記録を合計に足して残す。消した・古くて消えた記録は引かない
+  function syncLiftedTotal() {
+    if (!FEATURE_FLAGS.enableLocalHistory || !window.QMilestones) return;
+    const stored = loadLifted();
+    const items = appState.history.map(function (workout) {
+      return { id: workout.workoutId, value: calculateWorkout(workout).totalVolume };
+    });
+    const result = window.QMilestones.syncLedger(stored, items);
+    if (!stored || result.added !== 0 || result.ledger.counted.length !== stored.counted.length) saveLifted(result.ledger);
+    appState.lifted = result.ledger;
+  }
+
+  // 合計の kg（まだ数えていなければ 0）
+  function liftedTotal() {
+    return appState.lifted ? appState.lifted.total : 0;
+  }
+
+  // 「🐘 ゾウ 0.9 頭分」（重さを、いちばん近い目じるしでくらべる。0 kg なら ""）
+  function compareLabel(kg) {
+    return milestones ? milestones.compareLabel(kg) : "";
+  }
+
+  // 1つの記録の重さの1行（「今日 5,400 kg ＝ 🐘 ゾウ 0.9 頭分」。今日でない日付なら「この記録」）。0 kg なら ""
+  function weightLine(workout) {
+    const kg = calculateWorkout(workout).totalVolume;
+    if (!(kg > 0) || !milestones) return "";
+    return (workout.date === getTodayLocalDate() ? "今日" : "この記録") + " " + formatKg(kg) + " ＝ " + compareLabel(kg);
+  }
+
+  // 入力中の記録で、まだ合計に入っていない重さ（送り終えた記録はもう数えたので 0）
+  function pendingKg() {
+    const draft = packWorkoutDraft(appState.workout);
+    if (!draft || JSON.stringify(draft) === sentDraft) return 0;
+    return calculateWorkout(appState.workout).totalVolume || 0;
+  }
+
+  // 送る帯の上の1〜2行：今日の重さと、次の目じるしまでの棒（入力しているぶんも足して、送るとどこまで行くか）
+  function renderGoalBar() {
+    if (!elements.goalBar) return;
+    if (!FEATURE_FLAGS.enableLocalHistory || !milestones) {
+      elements.goalBar.hidden = true;
+      return;
+    }
+    elements.goalBar.hidden = false;
+    elements.goalBar.innerHTML = milestones.goalHtml(liftedTotal() + pendingKg(), { lead: weightLine(appState.workout) });
+  }
+
+  // 履歴の画面のいちばん上：これまでの合計（まだ 0 kg なら出さない）。
+  // 1行目は合計（大きく）、その下にくらべと「消しても減らない」を1行ずつ（うすく）。端末に残る件数の話とは分けて置く
+  function renderLiftedLine() {
+    const total = liftedTotal();
+    if (!(total > 0) || !milestones) return "";
+    return (
+      '<div class="history-lifted">' +
+      '<p class="history-lifted-main">' + lineIcon("dumbbell", true) + "これまでに持ち上げた重さ <b class=\"ls-nowrap\">" + escapeHtml(formatKg(total)) + "</b></p>" +
+      '<p class="history-lifted-sub"><span class="ls-nowrap">' + escapeHtml(compareLabel(total)) + "</span><br>記録を消しても減りません</p>" +
+      "</div>"
+    );
+  }
+
+  // 「あなたの記録」のシート：これまでの合計・次の目じるしまでの棒・重さの目じるしの表（越えたものに ✅、次だけ「あと ◯ kg」、その先は大きな物だけ見せてあいだはかくす。押すと「いま ◯ 頭分」）
+  function renderLifted() {
+    if (!FEATURE_FLAGS.enableLocalHistory || !milestones) return "";
+    return milestones.tableHtml(liftedTotal(), {
+      title: "これまでに持ち上げた重さ",
+      hint: "重さ × 回数の合計です（自重のセットは入りません）。記録を消しても、この合計は減りません（この端末で送った記録から）。"
+    });
+  }
+
+  // 入力の画面（始め方・種目のカード・下の操作）を描きなおす
+  function renderInput() {
+    const workout = appState.workout;
+    if (appState.ui.expandedExerciseId === null) {
+      appState.ui.expandedExerciseId = getDefaultExpandedExerciseId(workout.exercises);
+    }
+    // 並びは「記録の前提 → 主な作業 → 補助的な操作」
+    //   1. アイコン（Q キットの line-me.js が読めないときだけ）  2. 始め方（メニュー・履歴から入れる）
+    //   3. ワークアウトタイトル（日付は入力した日を自動で使う）  4. 種目とセット  5. サンプル・リセット
+    const html = [
+      '<div class="input-stack">',
+      // アイコンは見出し（ロゴの右）に出す（Q キットの shared/line-me.js）。読めなかったときだけ、ここに前のボタン。
+      // 「記録入力」の見出しは置かない（タブが「入力」と言っている）
+      lineMe ? "" : '  <div class="input-page-head">' + renderSettingsTrigger() + "</div>",
+      renderInputStartActions(),
+      renderSettingsSheet(),
+      renderMenuSheet(),
+      '  <section class="ls-panel" aria-label="ワークアウトタイトル">',
+      renderField({
+        label: "ワークアウトタイトル",
+        input:
+          '<input class="ls-input" data-field="title" type="text" maxlength="' + TEXT_LIMITS.title + '" placeholder="背中トレ など" value="' +
+          escapeHtml(workout.title || "") +
+          '" />'
+      }),
+      "  </section>",
+      renderCurrentExerciseIndicator(workout.exercises),
+      renderExerciseStack(workout.exercises),
+      "</div>"
+    ].join("");
+
+    elements.tabInput.innerHTML = html;
+    renderSettingsFold();
+    updateActionBar();
+  }
+
+  // 履歴がいっぱい（10件）のとき：送ると、いちばん古い記録が消えることを、送る前に知らせる（控えのダウンロードへ）。
+  // 9件のときは「あと1件でいっぱい」。送れる形になってから出す（入れる前から出すと、うるさいので）。同じ記録を送りなおすとき（履歴の中の記録を置きかえるだけ）は出さない
+  function renderHistoryFullNote() {
+    const list = appState.history || [];
+    if (list.some((item) => item.workoutId === appState.workout.workoutId)) return "";
+    if (list.length >= MAX_HISTORY_ITEMS) {
+      const oldest = list[list.length - 1] || {};
+      const name = [formatShortDate(oldest.date), String(oldest.title || "").trim()].filter(Boolean).join(" ");
+      return (
+        '<p class="talk-preview-note is-warn history-full-note">履歴は ' + MAX_HISTORY_ITEMS + " 件まで。送ると、いちばん古い記録" +
+        (name ? "（" + escapeHtml(name) + "）" : "") +
+        'が消えます。<button class="text-link-button" data-action="download-history" type="button">' + lineIcon("save", true) + '先に控えをダウンロード</button></p>'
+      );
+    }
+    if (list.length === MAX_HISTORY_ITEMS - 1) {
+      return '<p class="talk-preview-note history-full-note">履歴はあと1件でいっぱい（' + MAX_HISTORY_ITEMS + " 件まで）。そのあとは、送るたびにいちばん古い記録が消えます。</p>";
+    }
+    return "";
+  }
+
+  // 送信プレビュー（送るカードの見本・この記録の集計）を描きなおす。作りかけも端末に残す
+  function renderPreview() {
+    keepLocalDraft(); // 入力が変わるたびに呼ばれるので、ここで作りかけを端末に残す
+    renderGoalBar(); // 送る帯の上の「今日の重さ」と次の目じるしまでの棒も
+    const calculatedWorkout = calculateWorkout(appState.workout);
+    const validation = validateWorkout(appState.workout);
+    const shareableWorkout = validation.workout;
+    const flexMessage = buildWorkoutFlexMessage(appState.workout);
+    const bubbles = flexMessage.contents.type === "carousel" ? flexMessage.contents.contents : [flexMessage.contents];
+
+    const isOpen = appState.ui.previewOpen;
+    const html = [
+      '<div class="preview-stack">',
+      // おくるカード(oqrn)と同じ、LINE のトーク画面に近い枠
+      '  <section class="talk-preview' + (isOpen ? "" : " is-closed") + '" aria-label="送信プレビュー">',
+      '    <div class="talk-preview-head" data-disclosure-host>',
+      '      <span class="talk-preview-label">送信プレビュー</span>',
+      renderDisclosureToggle({ isOpen: isOpen, action: "toggle-preview", title: "送信プレビュー" }),
+      "    </div>",
+      isOpen ? renderBubbleCarousel(shareableWorkout, bubbles) : "",
+      validation.valid
+        ? '<p class="talk-preview-note">' +
+        (bubbles.length > 1
+          ? "カード" + bubbles.length + "枚を横に並べて送ります。横にスクロールして確認できます。"
+          : "入力した内容が、そのままこのカードで送られます。") +
+        "</p>"
+        : '<p class="talk-preview-note is-warn">送る前に：' +
+        escapeHtml(validation.errors.join(" ")) +
+        "</p>",
+      validation.valid ? renderHistoryFullNote() : "",
+      "  </section>",
+      isOpen ? renderExerciseMetrics(calculatedWorkout) : "",
+      isDebugModeEnabled()
+        ? '<details class="ls-fold" data-fold="json"' +
+        (appState.ui.openJsonPreview ? " open" : "") +
+        ">" +
+        "  <summary>Flex JSON プレビュー</summary>" +
+        '  <div class="ls-fold-body">' +
+        '    <p class="ls-hint">デバッグ用のFlex JSON確認です。</p>' +
+        '    <pre class="json-preview">' +
+        escapeHtml(JSON.stringify(flexMessage, null, 2)) +
+        "</pre>" +
+        "  </div>" +
+        "</details>"
+        : "",
+      "</div>"
+    ].join("");
+
+    elements.tabPreview.innerHTML = html;
+    updateActionBar();
+  }
+
+  // 履歴の画面（月ごとのまとまり・ダウンロード・10 件までの説明）を描きなおす
+  function renderHistory() {
+    if (!FEATURE_FLAGS.enableLocalHistory) {
+      elements.tabHistory.innerHTML = renderEmpty("settings", "localStorage 履歴は無効化されています。js/line-config.js の feature flag で切り替えできます。");
+      return;
+    }
+
+    if (!appState.history.length) {
+      elements.tabHistory.innerHTML = renderLiftedLine() + renderEmpty("clock", "まだ履歴がありません。カードで送ると、ここに出ます（この端末に、新しいものから " + MAX_HISTORY_ITEMS + " 件まで）。");
+      return;
+    }
+
+    // 月ごと（新しい月が上）にまとめる。日付のない記録は最後に「日付なし」
+    const months = [];
+    const byMonth = {};
+    appState.history.forEach(function (workout) {
+      const key = historyMonthKey(workout);
+      if (!byMonth[key]) {
+        byMonth[key] = [];
+        months.push(key);
+      }
+      byMonth[key].push(workout);
+    });
+    months.sort(function (a, b) {
+      return a === "none" ? 1 : b === "none" ? -1 : b.localeCompare(a);
+    });
+
+    const html = [
+      renderLiftedLine(),
+      '<div class="history-tools">',
+      '  <p class="history-tools-count' + (appState.history.length >= MAX_HISTORY_ITEMS - 1 ? " is-warn" : "") + '">' +
+        escapeHtml(String(appState.history.length)) + " / " + MAX_HISTORY_ITEMS + "件の記録" +
+        (appState.history.length >= MAX_HISTORY_ITEMS ? "（いっぱい。次に送ると、いちばん古い記録が消えます）" : appState.history.length === MAX_HISTORY_ITEMS - 1 ? "（あと1件でいっぱい）" : "") +
+        "</p>",
+      renderButton({ label: "記録をダウンロード", icon: "save", action: "download-history" }),
+      "</div>",
+      '<p class="history-limit"><span class="ls-nowrap">この端末に残るのは新しい ' + MAX_HISTORY_ITEMS + ' 件まで。</span><span class="ls-nowrap">古い記録は、ダウンロードで控えを。</span></p>',
+      '<div class="ls-folds">',
+      months
+        .map(function (key, index) {
+          const list = byMonth[key];
+          const stored = appState.ui.openHistoryMonths[key];
+          const isOpen = stored === undefined ? index === 0 : stored;
+          return [
+            '<details class="ls-fold" data-history-month="' + escapeHtml(key) + '"' + (isOpen ? " open" : "") + ">",
+            "  <summary>",
+            '    <span class="history-month-title">' + escapeHtml(historyMonthLabel(key)) + "</span>",
+            '    <span class="ls-fold-meta">' + escapeHtml(String(list.length)) + "回</span>",
+            "  </summary>",
+            '  <div class="ls-fold-body">',
+            '    <div class="history-stack">' + list.map(renderHistoryCard).join("") + "</div>",
+            '    <div class="history-month-tools">',
+            renderButton({ label: "この月をダウンロード", icon: "save", action: "download-history", attrs: { "data-month": key } }),
+            "    </div>",
+            "  </div>",
+            "</details>"
+          ].join("");
+        })
+        .join(""),
+      "</div>"
+    ].join("");
+
+    elements.tabHistory.innerHTML = html;
+  }
+
+  // ---- 記録のダウンロード（CSV。中身は js/history-csv.js） ----
+  // LINE の中のブラウザはファイルを保存できないことが多いので、そこでは共有メニュー（ファイル）→ だめならコピー
+
+  // 履歴（month を渡すとその月だけ）を CSV でダウンロードする。LINE 版では共有メニューかコピー
+  // only：その記録だけ（送ったときに履歴からあふれた記録の控えなど）
+  async function downloadHistory(month, only) {
+    const list = only
+      ? only
+      : month
+      ? appState.history.filter(function (workout) {
+          return historyMonthKey(workout) === month;
+        })
+      : appState.history;
+    if (!list.length) {
+      notify("ダウンロードできる記録がありません。", "warn");
+      return;
+    }
+    const csv = buildHistoryCsv(list);
+    const stamp = month && month !== "none" ? month : getTodayLocalDate();
+    const name = "kiloq-records-" + stamp + ".csv";
+    const file = new File(["\uFEFF" + csv], name, { type: "text/csv" }); // 先頭の BOM で Excel でも文字化けしない
+    const env = getLiffEnvironment();
+
+    if (env.inClient) {
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: name });
+          notify("記録を共有メニューに渡しました（ファイルに保存できます）。", "info");
+          return;
+        }
+      } catch (error) {
+        if (error && error.name === "AbortError") return;
+      }
+      try {
+        await navigator.clipboard.writeText(csv);
+        notify("LINE 版ではファイルに保存できないので、記録（CSV）をコピーしました。メモやスプレッドシートに貼ってね。", "info");
+      } catch (error) {
+        notify("ダウンロードできませんでした。ブラウザで開くと保存できます。", "warn");
+      }
+      return;
+    }
+
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    // 少しあとで、ダウンロードに使った中身を手放す
+    setTimeout(function () {
+      URL.revokeObjectURL(url);
+    }, 1000);
+    notify(name + " をダウンロードしました。", "info");
+  }
+
+  // ランキング（デバッグ用）の画面を描きなおす
+  function renderRanking() {
+    if (!isRankingEnabled() || !elements.tabRanking) {
+      return;
+    }
+
+    if (!appState.rankingData) {
+      elements.tabRanking.innerHTML = renderEmpty("wait", "ランキングを読み込み中です。");
+      return;
+    }
+
+    const periodData = appState.rankingData[appState.rankingPeriod];
+    const html = [
+      '<section class="ls-panel">',
+      '  <div class="ls-panel-head">',
+      '    <p class="section-label">Ranking Mock</p>',
+      '    <h2 class="ls-panel-title">ランキングタブ</h2>',
+      '    <p class="ls-hint">初期実装はモック表示です。将来は API アダプタへ差し替えできます。</p>',
+      "  </div>",
+      '  <div class="ls-chips">',
+      [
+        { period: "week", label: "今週" },
+        { period: "month", label: "今月" }
+      ]
+        .map(function (item) {
+          return renderChip({
+            label: item.label,
+            action: "change-ranking-period",
+            pressed: appState.rankingPeriod === item.period,
+            attrs: { "data-period": item.period }
+          });
+        })
+        .join(""),
+      "  </div>",
+      '  <div class="ranking-grid">',
+      renderRankingCard("推定1RMランキング", periodData.estimated1rm, "kg"),
+      renderRankingCard("総ボリュームランキング", periodData.totalVolume, "kg"),
+      "  </div>",
+      "</section>"
+    ].join("");
+
+    elements.tabRanking.innerHTML = html;
+  }
+
+  // ランキングを返す（いまはモック）
+  async function getRanking() {
+    if (FEATURE_FLAGS.enableApiAdapter) {
+      return ApiWorkoutRepository.getRanking({
+        groupKey: resolveGroupKey(),
+        period: appState.rankingPeriod
+      });
+    }
+
+    if (FEATURE_FLAGS.enableStatsMock) {
+      return mockRanking({
+        groupKey: resolveGroupKey()
+      });
+    }
+
+    return {
+      week: {
+        estimated1rm: [],
+        totalVolume: []
+      },
+      month: {
+        estimated1rm: [],
+        totalVolume: []
+      }
+    };
+  }
+
+  // 画面のボタンを押したとき：data-action の名前から、CLICK_ACTIONS の処理を呼ぶ
+  function handleClick(event) {
+    const button = event.target.closest("button");
+    if (!button) {
+      // シートの外側（暗いところ）を押したら閉じる
+      const sheetClose = event.target.getAttribute && event.target.getAttribute("data-sheet-close");
+      if (sheetClose && CLICK_ACTIONS[sheetClose]) {
+        CLICK_ACTIONS[sheetClose]({}, event.target);
+        return;
+      }
+      // 開閉できる見出しは、開閉の印だけでなく行のどこを押しても開閉する
+      const host = event.target.closest("[data-disclosure-host]");
+      const toggle = host && !event.target.closest("input, textarea, select, label, a")
+        ? host.querySelector(".disclosure-toggle")
+        : null;
+      if (toggle) {
+        toggle.click();
+      }
+      return;
+    }
+
+    if (button.parentElement === elements.tabNav) {
+      setActiveTab(button.getAttribute("data-tab"));
+      return;
+    }
+
+    if (button === elements.copyJsonButton) {
+      void copyCurrentFlexJson();
+      return;
+    }
+
+    if (button === elements.shareButton) {
+      void shareWorkout(appState.workout);
+      return;
+    }
+
+    const handler = CLICK_ACTIONS[button.getAttribute("data-action")];
+    if (handler) {
+      handler(button.dataset, button);
+    }
+  }
+
+  // data-action の名前 → 押したときの処理（data-* の値は dataset で受け取る）
+  const CLICK_ACTIONS = {
+    "line-login": function () {
+      startLineLogin();
+    },
+    "step-set": function (data, button) {
+      stepSetValue(button);
+    },
+    "toggle-preview": function () {
+      appState.ui.previewOpen = !appState.ui.previewOpen;
+      savePreviewOpen(appState.ui.previewOpen);
+      renderPreview();
+    },
+    "jump-to-current-exercise": function (data) {
+      scrollToExerciseCard(data.exerciseId);
+    },
+    "open-history-input": function () {
+      setActiveTab("history");
+    },
+    "open-menu-modal": function () {
+      openMenuModal();
+    },
+    "close-menu-modal": function () {
+      appState.ui.menuModalOpen = false;
+      renderInput();
+    },
+    "save-menu": function () {
+      saveCurrentAsMenu();
+    },
+    "apply-menu": function (data) {
+      applyMenu(data.menuId);
+    },
+    "delete-menu": function (data) {
+      deleteMenu(data.menuId);
+    },
+    "sample-workout": function () {
+      applySampleWorkout();
+    },
+    "reset-workout": function () {
+      resetWorkout();
+    },
+    // 「新しく」：空の記録からはじめる（入れていた種目があれば「元に戻す」で戻せる）
+    "new-workout": function () {
+      replaceWorkout(createEmptyWorkout(), "新しい記録をはじめます。");
+    },
+    "remove-exercise": function (data) {
+      removeExercise(data.exerciseId);
+    },
+    "add-set": function (data) {
+      addSet(data.exerciseId);
+    },
+    "remove-set": function (data) {
+      removeSet(data.exerciseId, data.setId);
+    },
+    "download-history": function (data) {
+      void downloadHistory(data.month || "");
+    },
+    "restore-history": function (data) {
+      restoreWorkout(data.workoutId);
+    },
+    "delete-history": function (data) {
+      deleteHistory(data.workoutId);
+    },
+    "toggle-history-card": function (data) {
+      toggleHistoryCard(data.workoutId);
+    },
+    "change-ranking-period": function (data) {
+      changeRankingPeriod(data.period);
+    },
+    "insert-exercise-after": function (data) {
+      insertExerciseAfter(data.afterExerciseId, data.catalogId);
+    },
+    "set-exercise-muscle": function (data) {
+      updateExerciseSelectionMuscle(data.exerciseId, data.muscle || "");
+    },
+    "choose-exercise-card": function (data) {
+      chooseExerciseCatalog(data.exerciseId, data.catalogId);
+    },
+    "start-custom-exercise": function (data) {
+      startCustomExercise(data.exerciseId);
+    },
+    "toggle-exercise-panel": function (data) {
+      toggleExercisePanel(data.exerciseId);
+    },
+    "toggle-exercise-memo": function (data) {
+      toggleExerciseMemo(data.exerciseId);
+    },
+    "open-settings-modal": function () {
+      openSettingsSheet();
+    },
+    // 「設定」：シートを閉じて、ページの下の設定の欄を開く
+    "open-settings-fold": function () {
+      appState.ui.settingsModalOpen = false;
+      renderInput();
+      // シートを閉じると、ページの位置がシートを開く前にもどるので、閉じ終わってから動かす
+      window.setTimeout(function () {
+        if (window.QLineMe) {
+          window.QLineMe.openFold("settings");
+          return;
+        }
+        const fold = document.getElementById("settings");
+        if (fold) {
+          fold.open = true;
+          fold.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }, 80);
+    },
+    "close-settings-modal": function () {
+      appState.ui.settingsModalOpen = false;
+      renderInput();
+    },
+    "reset-theme": function () {
+      resetTheme();
+      renderInput();
+      renderPreview();
+    },
+    // 週のはじまり（月曜・日曜）。Q 共通の設定なので、同じ端末のつづく・くるかな・BabyQ にもそろう
+    "set-week-start": function (data) {
+      setWeekStart(Number(data.weekStart));
+      renderInput();
+      showLatestWeeks();
+    }
+  };
+
+  // 入力欄が変わったとき：タイトル・種目・重さ・回数・メモなどを入力中の記録に入れる
+  function handleInput(event) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+
+    // メニューの名前は入力中に描き直さない（カーソルが飛ばないように）
+    if (target.hasAttribute("data-menu-field")) {
+      appState.ui.menuName = target.value;
+      return;
+    }
+
+    if (target.hasAttribute("data-field")) {
+      const field = target.getAttribute("data-field");
+      appState.workout[field] = target.value;
+      touchWorkout();
+      renderPreview();
+      renderShell();
+      return;
+    }
+
+    if (target.hasAttribute("data-theme-field")) {
+      const field = target.getAttribute("data-theme-field");
+      if (field === "baseColor") {
+        const nextColor = normalizeHexColor(target.value);
+        if (!nextColor) {
+          return;
+        }
+        updateTheme(nextColor);
+        renderInput();
+        renderPreview();
+      }
+      return;
+    }
+
+    if (target.hasAttribute("data-exercise-field")) {
+      const exerciseId = target.getAttribute("data-exercise-id");
+      const field = target.getAttribute("data-exercise-field");
+      const exercise = findExercise(exerciseId);
+      if (!exercise) {
+        return;
+      }
+      exercise[field] = target.value;
+      touchWorkout();
+      renderPreview();
+      return;
+    }
+
+
+    if (target.hasAttribute("data-set-field")) {
+      const exerciseId = target.getAttribute("data-exercise-id");
+      const setId = target.getAttribute("data-set-id");
+      const field = target.getAttribute("data-set-field");
+      const exercise = findExercise(exerciseId);
+      if (!exercise) {
+        return;
+      }
+      const set = exercise.sets.find(function (item) {
+        return item.setId === setId;
+      });
+      if (!set) {
+        return;
+      }
+      set[field] = target.value;
+      touchWorkout();
+      syncRenderedSetSummary(exerciseId);
+      renderPreview();
+    }
+  }
+
+  // 画面の外わく（タブ・見出し・送る帯・シート）を描きなおす
+  function renderShell() {
+    if (!isRankingEnabled() && appState.activeTab === "ranking") {
+      appState.activeTab = "input";
+    }
+
+    renderTabButtonLabels();
+
+    // 送信プレビューは「入力」の一部として扱う
+    const navTab = appState.activeTab === "preview" ? "input" : appState.activeTab;
+    elements.tabButtons.forEach(function (button) {
+      button.setAttribute("aria-selected", String(button.getAttribute("data-tab") === navTab));
+    });
+
+    if (elements.tabRankingButton) {
+      elements.tabRankingButton.hidden = !isRankingEnabled();
+    }
+
+    setPanelVisibility("input", elements.tabInput);
+    setPanelVisibility("preview", elements.tabPreview);
+    setPanelVisibility("history", elements.tabHistory);
+    if (isRankingEnabled()) {
+      setPanelVisibility("ranking", elements.tabRanking);
+    } else if (elements.tabRanking) {
+      elements.tabRanking.hidden = true;
+    }
+    updateActionBar();
+  }
+
+  // タブの名前と、その下の小さな字（件数など）を描きなおす
+  function renderTabButtonLabels() {
+    if (!elements.tabButtons || !elements.tabButtons.length) {
+      return;
+    }
+
+    elements.tabButtons.forEach(function (button) {
+      const tab = button.getAttribute("data-tab");
+      if (tab === "input") {
+        button.innerHTML = renderTabButtonLabel("入力", "");
+      } else if (tab === "history") {
+        // いっぱいに近い（あと1件・いっぱい）ときは「10/10件」をオレンジに
+        const near = appState.history.length >= MAX_HISTORY_ITEMS - 1;
+        button.innerHTML = renderTabButtonLabel("履歴", near ? appState.history.length + "/" + MAX_HISTORY_ITEMS + "件" : String(appState.history.length) + "件", near);
+      } else if (tab === "ranking") {
+        button.innerHTML = renderTabButtonLabel("ランキング", "");
+      }
+    });
+  }
+
+  // タブの名前（大きな字と下の小さな字）の HTML を返す
+  function renderTabButtonLabel(main, sub, warn) {
+    return '<span class="tab-main">' + escapeHtml(main) + '</span><span class="tab-sub' + (warn ? " is-warn" : "") + '">' + escapeHtml(sub || "") + "</span>";
+  }
+
+  // タブ → 描く関数・パネルの要素（知らないタブは入力）
+  const TAB_RENDERERS = {
+    input: renderInput,
+    preview: renderPreview,
+    history: renderHistory,
+    ranking: renderRanking
+  };
+
+  // 開いているタブの画面を描きなおす
+  function renderActiveTab() {
+    (TAB_RENDERERS[appState.activeTab] || renderInput)();
+  }
+
+  // タブの名前から、その画面の部品を返す
+  function getPanelElement(tab) {
+    const panels = {
+      input: elements.tabInput,
+      preview: elements.tabPreview,
+      history: elements.tabHistory,
+      ranking: elements.tabRanking
+    };
+    return panels[tab] || elements.tabInput;
+  }
+
+  // 知らせは Q キットのトースト（送る帯の上に数秒）。気をつけてほしいもの（warn・error）は長めに出す。
+  // undo を渡すと「元に戻す」ボタンが付く。ui.js が読めないときは、ページの下の文字で知らせる
+  const NOTICE_MS = { info: 3000, warn: 8000, error: 8000 };
+
+  // トーストで知らせる（undo を渡すと「元に戻す」つき）。Q キットがないときは画面の上の欄に
+  function notify(message, type, undo) {
+    const ms = undo ? 6000 : NOTICE_MS[type] || NOTICE_MS.info;
+    if (window.LineShareUI && typeof window.LineShareUI.toast === "function") {
+      window.LineShareUI.toast(message, undo ? { actionLabel: "元に戻す", onAction: undo, ms: ms } : { ms: ms });
+      return;
+    }
+    const box = elements.statusFallback;
+    box.textContent = message;
+    box.hidden = false;
+    window.clearTimeout(notify.timerId);
+    notify.timerId = window.setTimeout(function () {
+      box.hidden = true;
+    }, ms);
+  }
+
+  // タブを切りかえて、その画面まで動かす
+  function setActiveTab(tab) {
+    if (tab === "ranking" && !isRankingEnabled()) {
+      appState.activeTab = "input";
+      renderActiveTab();
+      renderShell();
+      scrollToPanel("input");
+      return;
+    }
+    appState.activeTab = tab;
+    if (tab !== "preview") {
+      appState.ui.openJsonPreview = false;
+    }
+    appState.ui.suppressScrollSpyUntil = Date.now() + 900;
+    renderActiveTab();
+    renderShell();
+    scrollToPanel(tab);
+  }
+
+  // 下の送る帯（送るボタン・デバッグのコピー・ブラウザ版の案内）を描きなおす
+  function updateActionBar() {
+    if (!elements.actionBar || !elements.shareButton || !elements.copyJsonButton) {
+      return;
+    }
+
+    renderLineHelp();
+    renderGoalBar();
+
+    elements.copyJsonButton.hidden = !isDebugModeEnabled();
+    elements.copyJsonButton.textContent = appState.liff.shareAvailable
+      ? "Flex JSONコピー"
+      : "デバッグコピー";
+  }
+
+  // ---- ブラウザ版：送れる環境（ログイン・LINE 版）へ移る導線 ----
+  const DRAFT_KEY = "kiloq:carry-draft";
+
+  // 入力中の記録を、URL に入れる文字（base64url）にして返す。種目がなければ ""
+  function encodedDraft() {
+    const draft = packWorkoutDraft(appState.workout);
+    return draft ? encodeBase64Url(JSON.stringify(draft)) : "";
+  }
+
+  // 送り先選びが使えないとき（LIFF の準備ができてからだけ）、送るボタンの上に案内を出す
+  function renderLineHelp() {
+    if (!elements.lineHelp) {
+      return;
+    }
+    const show = appState.liff.initialized && !appState.liff.shareAvailable && !isDebugModeEnabled();
+    elements.lineHelp.hidden = !show;
+    // 送れないときは「カードでおくるん」を出さない（押しても送れないので、案内のログイン／LINE 版だけにする）
+    elements.shareButton.hidden = show;
+    if (!show) {
+      return;
+    }
+    // 中身は Q キットの案内（ほかのツールと同じ言葉）。LINE 版で開くボタンは、押した瞬間の入力を持っていく。
+    // ログインの前に入力をこのブラウザに残す。LINE アプリの中で使えないときはログインでは直らないので出さない（outsideHelp が決める）
+    const shown = window.LineShareLiff
+      ? window.LineShareLiff.outsideHelp(elements.lineHelp, {
+          appUrl: function () {
+            return buildLineAppUrl(encodedDraft());
+          },
+          beforeLogin: keepDraftForLogin,
+          canLogin: appState.liff.ready
+        })
+      : false;
+    if (!shown) {
+      elements.lineHelp.hidden = true;
+      elements.shareButton.hidden = false;
+    }
+  }
+
+  // ログインの行き来で入力が消えないよう、このブラウザに一時的に残す
+  function keepDraftForLogin() {
+    try {
+      const draft = encodedDraft();
+      if (draft) sessionStorage.setItem(DRAFT_KEY, draft);
+    } catch (error) {
+      console.warn("Failed to keep draft:", error);
+    }
+  }
+
+  // ログインして送る：入力をこのブラウザに残してから、LINE のログインへ
+  function startLineLogin() {
+    keepDraftForLogin();
+    if (!loginWithLine()) {
+      notify("ログインを始められませんでした。少し待って、もう一度押してね。", "warn");
+    }
+  }
+
+  // 送られたカードの「同じメニューでやる」（?menu=）。リンクがあったら true（読めなかったときも、その知らせを残すため）。
+  // 入れたときは、前の入力を「元に戻す」で戻せる
+  function takeSharedMenu() {
+    const raw = takeUrlParam("menu");
+    if (raw === null) {
+      return false;
+    }
+    const workout = readPackedWorkout(raw, 4000);
+    if (!workout) {
+      notify("メニューのリンクが読めませんでした（途中で切れていないか確かめてね）。", "warn");
+      return true;
+    }
+    replaceWorkout(workout, "送られたメニューを入れました。重さ・回数は自分に合わせて直してね。");
+    return true;
+  }
+
+  // ?draft=（LINE アプリで開いたとき）か、ログイン前にこのブラウザに残した記録を、入力に戻す。戻したら true
+  function restoreCarriedDraft() {
+    if (takeSharedMenu()) {
+      return true;
+    }
+    let raw = takeUrlParam("draft") || "";
+    try {
+      raw = raw || sessionStorage.getItem(DRAFT_KEY) || "";
+      sessionStorage.removeItem(DRAFT_KEY);
+    } catch (error) {
+      // このブラウザに残せない端末は、?draft= だけ
+    }
+    const workout = readPackedWorkout(raw);
+    if (!workout) {
+      return false;
+    }
+    setWorkout(workout);
+    notify("入力していた記録を戻しました。", "info");
+    return true;
+  }
+
+  // ---- 作りかけ（送る前の記録）を端末に残し、次に開いたら続きから ----
+  // 送り終えた記録は残さない（sentDraft と同じ中身のあいだは消しておく）
+  let sentDraft = "";
+
+  // 作りかけの記録を端末に残す（送り終えた記録・空のときは消す）
+  function keepLocalDraft() {
+    const draft = packWorkoutDraft(appState.workout);
+    const text = draft ? JSON.stringify(draft) : "";
+    try {
+      if (!text || text === sentDraft) window.localStorage.removeItem(STORAGE_KEYS.draft);
+      else window.localStorage.setItem(STORAGE_KEYS.draft, text);
+    } catch (error) {
+      // 残せなくても使える
+    }
+  }
+
+  // 前回の作りかけがあれば入れる（入れたら true）
+  function restoreLocalDraft() {
+    try {
+      const workout = unpackWorkoutDraft(JSON.parse(window.localStorage.getItem(STORAGE_KEYS.draft) || "null"));
+      if (!workout) {
+        return false;
+      }
+      setWorkout(workout);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // 「前回の続きから開きました［新しく作る］」（新しく作っても「元に戻す」で戻せる）
+  function showResumed() {
+    if (!window.LineShareUI || typeof window.LineShareUI.toast !== "function") {
+      return;
+    }
+    window.LineShareUI.toast("前回の続きから開きました", {
+      actionLabel: "新しく作る",
+      ms: 8000,
+      // 「新しく作る」：空の記録にする（「元に戻す」で戻せる）
+      onAction: function () {
+        replaceWorkout(createEmptyWorkout(), "新しく作りはじめました。");
+      }
+    });
+  }
+
+  // タブの画面のいちばん上まで動かす
+  function scrollToPanel(tab) {
+    const panel = getPanelElement(tab);
+    if (!panel || panel.hidden || typeof panel.scrollIntoView !== "function") {
+      return;
+    }
+    appState.ui.suppressScrollSpyUntil = Date.now() + 900;
+    window.requestAnimationFrame(function () {
+      panel.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+    });
+  }
+
+  // 種目のカードまで動かす（見つからなければ入力の画面の上へ）
+  function scrollToExerciseCard(exerciseId) {
+    if (!exerciseId) {
+      scrollToPanel("input");
+      return;
+    }
+
+    appState.ui.suppressScrollSpyUntil = Date.now() + 900;
+    window.requestAnimationFrame(function () {
+      const target = document.querySelector(
+        '[data-exercise-card-id="' + cssEscape(exerciseId) + '"]'
+      );
+      if (!target || typeof target.scrollIntoView !== "function") {
+        scrollToPanel("input");
+        return;
+      }
+      target.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+    });
+  }
+
+  // スクロールした位置に合わせて、タブの選んでいる印を動かす
+  function syncActiveTabToScroll() {
+    if (Date.now() < Number(appState.ui.suppressScrollSpyUntil || 0)) {
+      return;
+    }
+
+    const candidates = [
+      { tab: "input", element: elements.tabPreview },
+      { tab: "input", element: elements.tabInput },
+      { tab: "history", element: elements.tabHistory }
+    ].filter(function (item) {
+      return item.element && !item.element.hidden;
+    });
+
+    if (!candidates.length) {
+      return;
+    }
+
+    const threshold = 128;
+    let active = candidates[0].tab;
+    let bestDistance = Number.POSITIVE_INFINITY;
+
+    candidates.forEach(function (item) {
+      const rect = item.element.getBoundingClientRect();
+      const distance = Math.abs(rect.top - threshold);
+      if (rect.top <= threshold && distance <= bestDistance) {
+        bestDistance = distance;
+        active = item.tab;
+      } else if (bestDistance === Number.POSITIVE_INFINITY && distance < bestDistance) {
+        bestDistance = distance;
+        active = item.tab;
+      }
+    });
+
+    if (active !== appState.activeTab) {
+      appState.activeTab = active;
+      renderShell();
+    }
+  }
+
+  // 記録の名前（LINE の名前と写真）を入れる。タイトルが空なら初めのタイトルに
+  function syncWorkoutUser() {
+    appState.workout.user = Object.assign({}, DEFAULT_USER, appState.liff.profile || {});
+    if (!String(appState.workout.title || "").trim()) {
+      appState.workout.title = getDefaultWorkoutTitle(appState.workout.user);
+    }
+    appState.workout.groupKey = resolveGroupKey();
+    touchWorkout(false);
+  }
+
+  // グループ・トークの ID（ランキング用）を返す。わからなければ初めの値
+  function resolveGroupKey() {
+    const context = appState.liff.context || safelyGetLiffContext() || {};
+    return context.groupId || context.roomId || APP_CONFIG.DEFAULT_GROUP_KEY || null;
+  }
+
+  // 入力が変わったとき：日付を今日にし、更新の時刻を入れる（renewWorkoutId なら ID も新しく）
+  function touchWorkout(renewWorkoutId) {
+    // 日付は手入力させず、記録を入力した日をそのまま使う
+    appState.workout.date = getTodayLocalDate();
+    appState.workout = calculateWorkout(appState.workout);
+    if (renewWorkoutId !== false) {
+      appState.workout.workoutId = appState.workout.workoutId || generateId("workout");
+    }
+    appState.workout.updatedAt = new Date().toISOString();
+    appState.ui.openJsonPreview = false;
+  }
+
+  // 送る記録にする（名前のない種目・入っていないセットを外す）
+  function sanitizeWorkout(workout) {
+    return sanitizeWorkoutModel(workout, resolveGroupKey);
+  }
+
+  // 種目のカード1つ（番号・名前・まとめ・開いたときの入力欄）の HTML を返す
+  function renderExerciseCard(exercise, exerciseIndex) {
+    const showExerciseFields = Boolean(exercise.catalogId || exercise.isCustom);
+    const exerciseTitle = exercise.name
+      ? exercise.name
+      : exercise.isCustom
+        ? "種目名を入力"
+        : "種目を選択";
+    const isExpanded = !showExerciseFields || isExerciseExpanded(exercise.exerciseId);
+    const summary = showExerciseFields ? renderExerciseSummary(exercise) : "";
+    const canRemoveExercise = appState.workout.exercises.length > 1;
+
+    return [
+      '<section class="exercise-card" data-exercise-card-id="' +
+        escapeHtml(exercise.exerciseId) +
+        '">',
+      '  <div class="exercise-header" data-disclosure-host>',
+      '    <div class="exercise-heading">',
+      '      <h3 class="exercise-title">' + escapeHtml(exerciseTitle) + "</h3>",
+      summary ? '      <p class="exercise-meta">' + escapeHtml(summary) + "</p>" : "",
+      "    </div>",
+      '    <div class="exercise-actions">' +
+        (showExerciseFields
+          ? renderDisclosureToggle({
+              isOpen: isExpanded,
+              action: "toggle-exercise-panel",
+              title: "種目",
+              attrs: {
+                "data-exercise-id": exercise.exerciseId
+              }
+            })
+          : "") +
+        renderButton({
+          label: "消す",
+          className: "is-danger delete-pill",
+          action: "remove-exercise",
+          title: "種目を消す",
+          disabled: !canRemoveExercise,
+          attrs: {
+            "data-exercise-id": exercise.exerciseId
+          }
+        }) +
+        "</div>",
+      "  </div>",
+      '  <div class="exercise-body">',
+      !showExerciseFields
+        ? renderExercisePicker(exercise)
+        : renderSelectedExerciseFields(exercise, isExpanded),
+      "  </div>",
+      "</section>"
+    ].join("");
+  }
+
+  // 種目のカードのならび（あいだの「＋ 種目を足す」もふくむ）の HTML を返す
+  function renderExerciseStack(exercises) {
+    return (
+      exercises
+      .map(function (exercise, exerciseIndex) {
+        return renderExerciseCard(exercise, exerciseIndex);
+      })
+      .join("") +
+      renderExerciseTailAddButton()
+    );
+  }
+
+  // 種目追加は親指で押しやすい横幅いっぱいのボタン（いちばん下の種目のうしろに足す）
+  function renderExerciseTailAddButton() {
+    const exercises = appState.workout.exercises;
+    return renderButton({
+      label: "+ 種目追加",
+      className: "is-block tail-add-button",
+      action: "insert-exercise-after",
+      attrs: { "data-after-exercise-id": exercises.length ? exercises[exercises.length - 1].exerciseId : "" }
+    });
+  }
+
+  // 開いた種目のカードの中身（部位と種目えらび・セットの行・メモ）の HTML を返す
+  function renderSelectedExerciseFields(exercise, isExpanded) {
+    if (!isExpanded) {
+      return "";
+    }
+
+    return [
+      '<div class="exercise-content-shell">',
+      exercise.isCustom
+        ? renderField({
+            label: "種目名",
+            input:
+              '<input class="ls-input" data-exercise-field="name" data-exercise-id="' +
+              escapeHtml(exercise.exerciseId) +
+              '" type="text" maxlength="' +
+              TEXT_LIMITS.name +
+              '" placeholder="ベンチプレス / スクワット など" value="' +
+              escapeHtml(exercise.name || "") +
+              '" enterkeyhint="done" />' +
+              // セットを入れたのに名前がないとき：欄のすぐ下に赤い字で（送る前に気づけるように）
+              (!(exercise.name || "").trim() && (exercise.sets || []).some(isFilledSet)
+                ? '<p class="ls-hint is-error">種目名を入れると送れます</p>'
+                : "")
+          })
+        : "",
+      '    <div class="sets-stack">',
+      (exercise.sets || [])
+        .map(function (set, setIndex) {
+          return renderSetRow(exercise, set, setIndex);
+        })
+        .join(""),
+      "    </div>",
+      '    <div class="exercise-inline-actions">',
+      renderButton({
+        label: "+ セット追加",
+        className: "add-set-button",
+        action: "add-set",
+        attrs: { "data-exercise-id": exercise.exerciseId }
+      }),
+      renderButton({
+        label: getExerciseMemoButtonLabel(exercise),
+        className: "memo-toggle-button",
+        action: "toggle-exercise-memo",
+        title: "種目メモ",
+        attrs: {
+          "data-exercise-id": exercise.exerciseId
+        }
+      }),
+      "    </div>",
+      renderExerciseMemoField(exercise),
+      "</div>"
+    ].join("");
+  }
+
+  // 種目のまとめ（セットの数・推定1RM）だけを描きなおす（入力中は全体を描きなおさない）
+  function syncRenderedSetSummary(exerciseId) {
+    const exercise = findExercise(exerciseId);
+    if (!exercise) {
+      return;
+    }
+
+    (exercise.sets || []).forEach(function (set) {
+      const ids = '[data-exercise-id="' + cssEscape(exerciseId) + '"][data-set-id="' + cssEscape(set.setId) + '"]';
+      const summaryNode = document.querySelector('[data-set-summary="estimated1rm"]' + ids);
+      const metaNode = document.querySelector('[data-set-meta="estimated1rm"]' + ids);
+      if (!summaryNode || !metaNode) {
+        return;
+      }
+      summaryNode.textContent = hasEstimated1rm(set) ? formatLocaleMetric(set.estimated1rm, "kg", 1) : "-";
+      metaNode.classList.toggle("is-max-rm", isMaxRmSet(exercise, set));
+    });
+  }
+
+  // この記録の集計（種目ごとのセット・ボリューム・推定1RM）の HTML を返す
+  function renderExerciseMetrics(workout) {
+    const previewExercises = getNamedExercises(workout);
+
+    if (!previewExercises.length) {
+      return "";
+    }
+
+    // 入力欄までの距離が伸びないよう、集計は開閉にする（ふだんは閉じておく。開け閉めは rememberFoldState が覚える）
+    return [
+      '<details class="ls-fold" data-fold="metrics"' + (appState.ui.metricsOpen ? " open" : "") + ">",
+      '  <summary><span class="ls-fold-icon ls-icon" data-icon="chart" aria-hidden="true"></span>この記録の集計',
+      '    <span class="ls-fold-meta">' + escapeHtml(String(previewExercises.length)) + "種目</span>",
+      "  </summary>",
+      '  <div class="ls-fold-body stats-list">' + previewExercises.map(renderExerciseStatCard).join("") + "</div>",
+      "</details>"
+    ].join("");
+  }
+
+  // 始め方：保存したメニュー（とおすすめ）か、履歴から入れる。スマホでも詰まらないよう見出しとは別の行に、等幅で並べる
+  // （履歴がなければメニューだけを1列で）
+  // 入力の始め方は3つ：新しく（空から）・メニューから（保存した組み合わせ）・履歴から（前に送った記録）。履歴がまだなければ2つ
+  function renderInputStartActions() {
+    const buttons = [
+      renderStartButton({ icon: "edit", label: "新しく", sub: "空から入れる", action: "new-workout" }),
+      renderStartButton({ icon: "list", label: "メニュー", sub: "保存したもの", action: "open-menu-modal" })
+    ];
+    if (appState.history.length) {
+      buttons.push(renderStartButton({ icon: "clock", label: "履歴から", sub: "前の記録を使う", action: "open-history-input" }));
+    }
+    return '<div class="input-start-row is-' + buttons.length + '" role="group" aria-label="入力の始め方">' + buttons.join("") + "</div>";
+  }
+
+  // 見出しの右の表示設定のボタン（LINE の写真か頭文字）の HTML を返す
+  function renderSettingsTrigger() {
+    const profile = appState.liff.profile || DEFAULT_USER;
+    const avatar = profile.pictureUrl
+      ? '<img class="user-avatar-image" src="' + escapeHtml(profile.pictureUrl) + '" alt="" />'
+      : '<span class="user-avatar-fallback">' + escapeHtml(getUserInitial(profile.displayName)) + "</span>";
+    return [
+      '<button class="user-avatar-button" data-action="open-settings-modal" type="button" aria-label="あなたの記録（草グラフ・連続）を開く" title="あなたの記録">',
+      '  <span class="user-avatar">' + avatar + "</span>",
+      "</button>"
+    ].join("");
+  }
+
+  // 「あなたの記録」と設定のシートを開く（見出しのアイコン・前のボタンから）
+  function openSettingsSheet() {
+    appState.ui.settingsModalOpen = true;
+    renderInput();
+    showLatestWeeks();
+  }
+
+  // シートのいちばん上：だれでログインしているか・LINE 版とブラウザ版の記録のちがい（つづく・しょくじと同じ言葉。shared/line-me.js の describe）
+  function renderLoginRows() {
+    if (!lineMe || !window.QLineMe) return "";
+    const status = lineMe.status();
+    // ログインしていないときは、ここからもログインできる（下の帯の「ログインして送る」と同じ。入力は残る）
+    const canLogin = !status.loggedIn && !!window.liff && typeof window.liff.login === "function";
+    const rows = window.QLineMe.describe(
+      Object.assign({}, status, { canLogin: canLogin, bot: false, moveHint: "ページの下の「この端末の記録をバックアップ」でうつせます" })
+    );
+    return (
+      '<ul class="login-rows">' +
+      rows.map((row) => '<li><span aria-hidden="true">' + escapeHtml(row.icon) + "</span><span>" + escapeHtml(row.text) + "</span></li>").join("") +
+      "</ul>" +
+      (canLogin ? '<button class="ls-button is-block login-rows-button" data-action="line-login" type="button">' + lineIcon("login") + "LINE でログイン</button>" : "")
+    );
+  }
+
+  // 「あなたの記録」のシート（ログイン・草グラフ・連続と、ページの下の「設定」へのボタン）の HTML を返す。閉じているときは ""
+  function renderSettingsSheet() {
+    if (!appState.ui.settingsModalOpen) {
+      return "";
+    }
+    return renderSheet({
+      label: "あなたの記録",
+      title: "あなたの記録",
+      closeAction: "close-settings-modal",
+      body: [
+        renderLoginRows(),
+        renderGrass(),
+        renderLifted(),
+        // 設定はページの下の「設定」に1つ（Q のツールの決まり。q-oqrn の ux.md A7）
+        renderButton({ label: "設定（週のはじまり・色）", icon: "settings", action: "open-settings-fold" })
+      ].join("")
+    });
+  }
+
+  // ページの下の「設定」の中身（週のはじまり・表示の色）を描きなおす（index.html の #settings-body）
+  function renderSettingsFold() {
+    const host = document.getElementById("settings-body");
+    if (!host) {
+      return;
+    }
+    const color = escapeHtml(appState.theme.baseColor || DEFAULT_THEME.baseColor);
+    // 色を入れている途中（入力欄にいる）は描きなおさない（打っている文字が消えないように）
+    if (host.contains(document.activeElement) && document.activeElement.matches("input[type=text]")) {
+      return;
+    }
+    host.innerHTML = [
+        renderWeekStartField(),
+        '<h4 class="sheet-subtitle">色</h4>',
+        '<p class="ls-hint">アプリと送信プレビューの基調色を変更できます。</p>',
+        '<div class="settings-color-row">',
+        renderField({
+          label: "ベースカラー",
+          input: '<input class="color-input" data-theme-field="baseColor" type="color" value="' + color + '" />'
+        }),
+        renderField({
+          label: "HEX",
+          input:
+            '<input class="ls-input" data-theme-field="baseColor" type="text" inputmode="text" value="' +
+            color +
+            '" placeholder="#C96A2D" />'
+        }),
+        "</div>",
+        '<div class="settings-actions">',
+        renderButton({ label: "初期色に戻す", className: "is-danger", action: "reset-theme" }),
+        "</div>"
+      ].join("");
+  }
+
+  // ---- 週のはじまり（Q 共通の設定。q-oqrn の shared/week-start.js。はじめは月曜） ----
+  // 共通の設定が読めないとき（電波がなく、まだ保存もないなど）は、開いているあいだだけここで覚える
+  let weekStartHere = 1;
+
+  // 週のはじまりを返す（1＝月曜・0＝日曜）
+  function getWeekStart() {
+    return window.QWeekStart ? window.QWeekStart.get(weekStartHere) : weekStartHere;
+  }
+
+  // 週のはじまりを変える（共通の設定にも残す）
+  function setWeekStart(value) {
+    weekStartHere = value === 0 ? 0 : 1;
+    if (window.QWeekStart) window.QWeekStart.set(weekStartHere);
+  }
+
+  // 表示設定の「週のはじまり」（月曜・日曜のチップ）の HTML を返す
+  function renderWeekStartField() {
+    const now = getWeekStart();
+    return [
+      '<div class="week-start-field">',
+      '  <p class="ls-label" id="week-start-label">週のはじまり</p>',
+      '  <div class="ls-chips" role="group" aria-labelledby="week-start-label">',
+      renderChip({ label: "月曜", action: "set-week-start", pressed: now === 1, attrs: { "data-week-start": "1" } }),
+      renderChip({ label: "日曜", action: "set-week-start", pressed: now === 0, attrs: { "data-week-start": "0" } }),
+      "  </div>",
+      `  <p class="ls-hint">ここで変えると、${NAMES.tuzuq}・${NAMES.qurukana}など、ほかのツールの週のはじまりも同じになります。</p>`,
+      "</div>"
+    ].join("");
+  }
+
+  // ---- 草グラフ（GitHub のように、記録した日のます目を塗る） ----
+  // この端末の履歴（送った記録）から、日ごとのセット数で4段階に塗る。いちばん右の列が今週（週のはじまりは設定どおり）
+  const GRASS_WEEKS = 18;
+  const DAY_NAMES = ["日", "月", "火", "水", "木", "金", "土"];
+
+  // 草グラフ（日ごとのセット数を、週のはじまりから並べる）と、記録した週の連続の HTML を返す
+  function renderGrass() {
+    const weekStart = getWeekStart();
+    const setsByDay = {};
+    appState.history.forEach(function (workout) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(workout.date || ""))) return;
+      const sets = (workout.exercises || []).reduce(function (sum, exercise) {
+        return sum + (exercise.sets || []).length;
+      }, 0);
+      setsByDay[workout.date] = (setsByDay[workout.date] || 0) + sets;
+    });
+    // 日付を "2026-10-25" の形にして返す（この端末の時間で）
+    const toKey = function (d) {
+      return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    };
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const start = startOfWeek(today, weekStart);
+    start.setDate(start.getDate() - (GRASS_WEEKS - 1) * 7); // GRASS_WEEKS 週前の週のはじまり
+    // セット数から草の濃さ（0〜4）を返す
+    const level = function (sets) {
+      return sets <= 0 ? 0 : sets < 6 ? 1 : sets < 12 ? 2 : sets < 20 ? 3 : 4;
+    };
+
+    let days = 0;
+    const columns = [];
+    for (let week = 0; week < GRASS_WEEKS; week += 1) {
+      const cells = [];
+      let monthLabel = "";
+      for (let row = 0; row < 7; row += 1) {
+        const d = new Date(start);
+        d.setDate(start.getDate() + week * 7 + row);
+        // 月の1日がある列に月を書く。いちばん左の列は、次の週で月が変わらないときだけ（ラベルが重ならないように）
+        if (d.getDate() === 1 || (week === 0 && row === 0 && d.getDate() <= 21)) monthLabel = String(d.getMonth() + 1) + "月";
+        if (d > today) {
+          cells.push('<span class="grass-cell is-future"></span>');
+          continue;
+        }
+        const sets = setsByDay[toKey(d)] || 0;
+        if (sets > 0) days += 1;
+        const label = (d.getMonth() + 1) + "/" + d.getDate() + (sets ? " ・ " + sets + "セット" : " ・ 記録なし");
+        cells.push('<span class="grass-cell is-level-' + level(sets) + '" title="' + escapeHtml(label) + '"></span>');
+      }
+      columns.push('<div class="grass-week"><span class="grass-month">' + escapeHtml(monthLabel) + "</span>" + cells.join("") + "</div>");
+    }
+    // 左の曜日：月・水・金だけ書く（週のはじまりが日曜なら1段下がる）
+    const dayLabels = [0, 1, 2, 3, 4, 5, 6].map(function (row) {
+      const name = DAY_NAMES[(weekStart + row) % 7];
+      return "<span>" + (name === "月" || name === "水" || name === "金" ? name : "") + "</span>";
+    });
+
+    return [
+      '<section class="grass" aria-label="記録した日（' + GRASS_WEEKS + '週）">',
+      '  <div class="grass-grid">',
+      '    <div class="grass-days" aria-hidden="true"><span></span>' + dayLabels.join("") + "</div>",
+      columns.join(""),
+      "  </div>",
+      '  <div class="grass-foot">',
+      '    <p class="grass-stats">' + GRASS_WEEKS + "週で <b>" + days + "日</b></p>",
+      '    <p class="grass-legend" aria-hidden="true">少<span class="grass-cell is-level-0"></span><span class="grass-cell is-level-1"></span><span class="grass-cell is-level-2"></span><span class="grass-cell is-level-3"></span><span class="grass-cell is-level-4"></span>多</p>',
+      "  </div>",
+      renderStreak(weekStreak(Object.keys(setsByDay), weekStart)),
+      '  <p class="ls-hint">この端末で送った記録から数えています（1日のセット数で色が濃くなります）。</p>',
+      "</section>"
+    ].join("");
+  }
+
+  // ---- トレーニングメニュー（テンプレート） ----
+
+  // トレーニングメニューのシートを開く（名前の欄には、入力中のタイトルを入れておく）
+  function openMenuModal() {
+    appState.menus = MenuRepository.loadAll();
+    // 名前の初期値はワークアウトのタイトル（自動で入る「キロっく」などはメニュー名にしない）
+    const title = (appState.workout.title || "").trim();
+    appState.ui.menuName = title && title !== getDefaultWorkoutTitle(appState.workout.user) ? title : "";
+    appState.ui.menuModalOpen = true;
+    renderInput();
+  }
+
+  // id のトレーニングメニュー（保存したもの・おすすめ）を探して返す
+  function findMenu(menuId) {
+    const saved = appState.menus.find(function (menu) {
+      return menu.menuId === menuId;
+    });
+    if (saved) {
+      return saved;
+    }
+    const preset = MENU_PRESETS.find(function (item) {
+      return item.menuId === menuId;
+    });
+    return preset ? expandMenuPreset(preset) : null;
+  }
+
+  // 入力中の記録を、名前をつけてトレーニングメニューに保存する（同じ名前は上書き。「元に戻す」で戻せる）
+  function saveCurrentAsMenu() {
+    const name = (appState.ui.menuName || "").trim();
+    if (!name) {
+      notify("メニューの名前を入れると保存できます。", "warn");
+      return;
+    }
+    if (countNamedExercises(appState.workout) === 0) {
+      notify("種目を1つ以上選ぶと保存できます。", "warn");
+      return;
+    }
+    const existing = MenuRepository.findByName(name);
+    if (!existing && appState.menus.length >= MAX_MENUS) {
+      notify("メニューは " + MAX_MENUS + " 件まで保存できます。使わないものを消すと保存できます。", "warn");
+      return;
+    }
+    // 同じ名前があれば確かめずに上書きし、「元に戻す」で前のメニューに戻せるようにする
+    const undo = existing ? undoMenuChange() : null;
+    appState.menus = MenuRepository.save(buildMenuFromWorkout(appState.workout, name, existing && existing.menuId));
+    renderInput();
+    notify(seasonal("「" + name + "」をメニューに" + (existing ? "上書き" : "保存") + "しました。"), "info", undo);
+  }
+
+  // トレーニングメニューを入力に入れる（「元に戻す」で戻せる）
+  function applyMenu(menuId) {
+    const menu = findMenu(menuId);
+    if (!menu) {
+      notify("選んだメニューが見つかりませんでした。", "warn");
+      return;
+    }
+    appState.ui.menuModalOpen = false;
+    replaceWorkout(
+      createWorkoutFromMenu(menu),
+      "メニュー「" + menu.name + "」を入れました。重さ・回数を直して記録できます。"
+    );
+  }
+
+  // トレーニングメニューを消す（「元に戻す」で戻せる）
+  function deleteMenu(menuId) {
+    const menu = findMenu(menuId);
+    if (!menu) {
+      return;
+    }
+    const undo = undoMenuChange();
+    appState.menus = MenuRepository.deleteById(menuId);
+    renderInput();
+    notify("メニュー「" + menu.name + "」を消しました。", "info", undo);
+  }
+
+  // いまのメニューの一覧を覚えておき、「元に戻す」で戻す関数を返す
+  function undoMenuChange() {
+    const saved = appState.menus.slice();
+    return function () {
+      appState.menus = MenuRepository.replaceAll(saved);
+      renderInput();
+      notify("元に戻しました。", "info");
+    };
+  }
+
+  // トレーニングメニューのシート（保存・保存したもの・おすすめ）の HTML を返す。閉じているときは ""
+  function renderMenuSheet() {
+    if (!appState.ui.menuModalOpen) {
+      return "";
+    }
+    const canSave = countNamedExercises(appState.workout) > 0;
+    // 並び：今の入力を保存 → マイメニュー（保存したもの）→ おすすめ。押すとそのメニューが入る
+    return renderSheet({
+      label: "トレーニングメニュー",
+      title: "トレーニングメニュー",
+      closeAction: "close-menu-modal",
+      className: "menu-sheet",
+      body: [
+        '<p class="ls-hint">よくやるメニューを保存しておくと、種目とセット（重さ・回数）をまとめて入れられます。押すと入ります。</p>',
+        '<div class="menu-save-row">',
+        renderField({
+          label: "今の入力をメニューに保存",
+          input:
+            '<input class="ls-input" data-menu-field="name" type="text" maxlength="30" placeholder="胸の日 など" value="' +
+            escapeHtml(appState.ui.menuName || "") +
+            '"' +
+            (canSave ? "" : " disabled") +
+            " />"
+        }),
+        renderButton({ label: "保存", title: "今の入力をメニューに保存", action: "save-menu", disabled: !canSave }),
+        "</div>",
+        canSave ? "" : '<p class="ls-hint">種目を選ぶと、今の入力をメニューとして保存できます。</p>',
+        '<div class="menu-scroll">',
+        '  <h4 class="menu-section-title">マイメニュー</h4>',
+        appState.menus.length
+          ? '  <div class="ls-list menu-list">' +
+            appState.menus
+              .map(function (menu) {
+                return renderMenuRow(menu, true);
+              })
+              .join("") +
+            "</div>"
+          : '  <p class="ls-hint">まだありません。上から保存すると、ここに並びます。</p>',
+        '  <h4 class="menu-section-title">おすすめ</h4>',
+        '  <div class="ls-list menu-list">' +
+          MENU_PRESETS.map(function (preset) {
+            return renderMenuRow(expandMenuPreset(preset), false);
+          }).join("") +
+          renderSampleMenuRow(buildSampleWorkout({ user: DEFAULT_USER, groupKey: "" })) +
+          "</div>",
+        "</div>"
+      ].join("")
+    });
+  }
+
+  // 入力中の帯（いま開いている種目の名前とまとめ）の HTML を返す
+  function renderCurrentExerciseIndicator(exercises) {
+    const currentExercise = findExpandedExercise(exercises);
+    if (!currentExercise || !(currentExercise.catalogId || currentExercise.isCustom)) {
+      return "";
+    }
+
+    // タップでその種目のカードへ移動する
+    return [
+      '<button class="current-exercise-indicator" data-action="jump-to-current-exercise" data-exercise-id="' +
+        escapeHtml(currentExercise.exerciseId) +
+        '" type="button" aria-label="入力中の種目へ移動">',
+      '  <span class="current-exercise-copy">',
+      '    <span class="current-exercise-label">入力中</span>',
+      '    <strong class="current-exercise-name">' +
+        escapeHtml(currentExercise.name || "種目を選択") +
+        "</strong>",
+      "  </span>",
+      '  <span class="current-exercise-jump" aria-hidden="true">›</span>',
+      "</button>"
+    ].join("");
+  }
+
+  // いま開いている種目を返す
+  function findExpandedExercise(exercises) {
+    return (exercises || []).find(function (exercise) {
+      return exercise.exerciseId === appState.ui.expandedExerciseId;
+    });
+  }
+
+  // 履歴の記録1つ（開くと種目ごとの集計・使う（この記録を入力に）・消す）の HTML を返す
+  function renderHistoryCard(workout) {
+    const isOpen = Boolean(appState.ui.openHistoryIds[workout.workoutId]);
+    const idAttrs = { "data-workout-id": workout.workoutId };
+    return [
+      '<article class="history-card">',
+      // 頭は2行：［日付・種目の数］…［使う］／［タイトル］…［開閉］
+      '  <div class="history-card-head" data-disclosure-host>',
+      '    <div class="history-card-row">',
+      // 日付は「11/3」（年と月は月ごとの欄の見出しにある）。1行に収める
+      '      <p class="history-meta">' +
+        escapeHtml(formatShortDate(workout.date) || workout.date || "-") +
+        " ・ " +
+        escapeHtml(String((workout.exercises || []).length)) +
+        "種目</p>",
+      renderButton({ label: "使う", icon: "edit", title: "この記録を入力に使う", className: "history-action-button", action: "restore-history", attrs: idAttrs }),
+      "    </div>",
+      '    <div class="history-card-row">',
+      '      <h4 class="history-title">' + escapeHtml(resolveWorkoutTitle(workout.title, workout.user)) + "</h4>",
+      renderDisclosureToggle({ isOpen: isOpen, action: "toggle-history-card", title: "履歴", attrs: idAttrs }),
+      "    </div>",
+      "  </div>",
+      '  <div class="history-card-body"' + (isOpen ? "" : " hidden") + ">",
+      renderWorkoutExerciseStats(workout),
+      '    <div class="history-actions history-actions-end">',
+      renderButton({ label: "消す", className: "is-danger history-action-button", action: "delete-history", attrs: idAttrs }),
+      "    </div>",
+      "  </div>",
+      "</article>"
+    ].join("");
+  }
+
+  // 履歴の記録を開く・たたむ
+  function toggleHistoryCard(workoutId) {
+    appState.ui.openHistoryIds[workoutId] = !appState.ui.openHistoryIds[workoutId];
+    renderHistory();
+  }
+
+  // その種目のカードが開いているかを返す
+  function isExerciseExpanded(exerciseId) {
+    if (!exerciseId) {
+      return false;
+    }
+    return appState.ui.expandedExerciseId === exerciseId;
+  }
+
+  // その種目のメモの欄が開いているかを返す
+  function isExerciseMemoOpen(exerciseId) {
+    return Boolean(appState.ui.memoOpenExerciseIds[exerciseId]);
+  }
+
+  // メモのボタンの文字（「＋メモ追加」「メモ編集」「メモをたたむ」）を返す
+  function getExerciseMemoButtonLabel(exercise) {
+    const isOpen = isExerciseMemoOpen(exercise.exerciseId);
+    const hasMemo = Boolean(String(exercise.memo || "").trim());
+
+    if (isOpen) {
+      return "メモをたたむ";
+    }
+
+    return hasMemo ? "メモ編集" : "＋メモ追加";
+  }
+
+  // メモの入力欄の HTML を返す。閉じているときは ""
+  function renderExerciseMemoField(exercise) {
+    const isOpen = isExerciseMemoOpen(exercise.exerciseId);
+    if (!isOpen) {
+      return "";
+    }
+
+    return renderField({
+      label: "種目メモ",
+      input:
+        '<textarea class="ls-input memo-input" data-exercise-field="memo" data-exercise-id="' +
+        escapeHtml(exercise.exerciseId) +
+        '" maxlength="' +
+        TEXT_LIMITS.memo +
+        '" placeholder="フォームや調子のメモ">' +
+        escapeHtml(exercise.memo || "") +
+        "</textarea>"
+    });
+  }
+
+  // 見本の記録を入力に入れる（「元に戻す」で戻せる）
+  function applySampleWorkout() {
+    appState.ui.menuModalOpen = false;
+    replaceWorkout(
+      hydrateWorkout(
+        buildSampleWorkout({
+          user: Object.assign({}, DEFAULT_USER, appState.liff.profile || {}),
+          groupKey: resolveGroupKey()
+        })
+      ),
+      "見本を入れました。重さ・回数を直して記録できます。"
+    );
+  }
+
+  // 入力をまっさらにする（「元に戻す」で戻せる）
+  function resetWorkout() {
+    replaceWorkout(createEmptyWorkout(), "入力内容をリセットしました。");
+  }
+
+  // 確かめずにすぐ消し、トーストの「元に戻す」で戻せるようにする
+  function deleteHistory(workoutId) {
+    const saved = appState.history.slice();
+    appState.history = LocalStorageWorkoutRepository.deleteById(workoutId);
+    renderHistory();
+    renderShell();
+    // 知らせて、「元に戻す」を押されたら消した履歴をもどす
+    notify("履歴を消しました。", "info", function () {
+      appState.history = LocalStorageWorkoutRepository.replaceAll(saved);
+      renderHistory();
+      renderShell();
+      notify("元に戻しました。", "info");
+    });
+  }
+
+  // ランキング（デバッグ用）の期間を変える
+  function changeRankingPeriod(period) {
+    if (!isRankingEnabled()) {
+      return;
+    }
+    appState.rankingPeriod = period === "month" ? "month" : "week";
+    renderRanking();
+  }
+
+  // いまの送るカードの JSON をコピーする（デバッグ用）
+  async function copyCurrentFlexJson() {
+    if (!isDebugModeEnabled()) {
+      notify("Flex JSONコピーはデバッグモードでのみ利用できます。", "warn");
+      return;
+    }
+    const validation = validateWorkout(appState.workout);
+    if (!validation.valid) {
+      notify(validation.errors.join(" "), "error");
+      return;
+    }
+
+    const message = buildWorkoutFlexMessage(validation.workout);
+    const copied = await copyText(JSON.stringify(message, null, 2));
+    appState.activeTab = "preview";
+    appState.ui.openJsonPreview = true;
+    renderShell();
+    renderPreview();
+
+    if (copied) {
+      notify("Flex JSON をコピーしました。", "info");
+    } else {
+      notify("クリップボードへコピーできなかったため、JSONプレビューを開いています。", "warn");
+    }
+  }
+
+})();

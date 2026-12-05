@@ -1,0 +1,268 @@
+/*
+ * キロっく：色と字、ページ全体のこと。
+ * 部品（見出しの行・タブ・カード・チップ・入力欄・ボタン・開閉・シート・送る帯・トースト）はおくるんの Q キット
+ * （https://katsuan.github.io/oqrn/shared/ui.css）。ここにはキロっくの色と字と、キロっくにしかない見た目だけを置く。
+ * 色は「表示設定」で変えられるので、js/theme.js が下の --ls-accent・--kq-* を選んだ色から作り直す（ここは初期色 #C96A2D の値）
+ */
+:root {
+  /* Q キットの色と字を、キロっくの色（#C96A2D）と字に */
+  --ls-accent: #c96a2d;
+  --ls-accent-strong: #aa4b0e;
+  --ls-accent-soft: #f2dbcd;
+  --ls-accent-ink: #8c2d00;
+  --ls-tabs-bg: #ece8e2;
+  --ls-bg: #f7f4ef;
+  --ls-surface-sub: #fbf8f3;
+  --ls-text: #1f2a1f;
+  --ls-subtext: #5d6c5d;
+  --ls-line: #e3d7ca;
+  --ls-line-strong: #d6c6b4;
+  --ls-danger: #c24141;
+  --ls-shadow: 0 18px 40px rgba(31, 42, 31, 0.08);
+  --ls-font: "Avenir Next", "Hiragino Sans", "Yu Gothic", sans-serif;
+
+  /* 送るカードの見本の字の色（LINE に送るカードと同じ） */
+  --kq-secondary: #264653;
+}
+
+body {
+  min-height: 100vh;
+  background: var(--ls-bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 下の送る帯の高さ（js が測って --action-bar-height に入れる）＋少しの余白。ブラウザ版の案内が出て帯が高くなっても最後まで見える */
+.app-shell {
+  padding: 8px 16px calc(var(--action-bar-height, 110px) + 16px);
+}
+
+/* ---- 見出しの行（字の大きさはキロっくのまま） ---- */
+.ls-brand {
+  padding: 0 4px;
+}
+
+.ls-brand-name {
+  font-size: 1.25rem;
+  letter-spacing: 0.02em;
+}
+
+.ls-brand-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.ls-brand-copy {
+  margin: -4px 4px 8px;
+  color: var(--ls-subtext);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* ---- タブ（入力・履歴）。押すとそこまで動くだけなので、上に貼りつけない ---- */
+.tab-nav {
+  position: static;
+  margin-bottom: 8px;
+}
+
+.tab-nav .ls-tab {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 0;
+  min-height: 40px;
+  padding: 8px 8px;
+  line-height: 1.1;
+}
+
+.tab-main {
+  font-size: 0.86rem;
+  font-weight: 650;
+}
+
+.tab-sub {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ls-subtext);
+  font-size: 0.66rem;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tab-sub:empty {
+  visibility: hidden;
+}
+
+.tab-panels {
+  display: grid;
+  gap: 16px;
+}
+
+.tab-panel {
+  display: block;
+  scroll-margin-top: 16px;
+}
+
+/* トーストは送る帯のすぐ上に（帯の高さはブラウザ版の案内で変わる） */
+body:not(.ls-has-sendbar) .ls-toast {
+  bottom: calc(var(--action-bar-height, 110px) + 12px);
+}
+
+/* シート（メニュー）の中で消したときも「元に戻す」が見えるよう、トーストはシートより上に */
+.ls-toast {
+  z-index: 110;
+}
+
+/* ui.js が読めないときの知らせ（ふだんはトースト） */
+.status-fallback {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--action-bar-height, 110px) + 12px);
+  z-index: 30;
+  width: min(calc(100vw - 24px), 520px);
+  margin: 0;
+  padding: 8px 16px;
+  border-radius: var(--ls-radius-md);
+  background: rgba(32, 30, 44, 0.92);
+  color: #fff;
+  font-size: 0.9rem;
+  font-weight: 600;
+  transform: translateX(-50%);
+}
+
+/* 入力欄を押したときの影も、キロっくの色に（Q キットのままだと紫） */
+.ls-input:focus {
+  border-color: var(--ls-accent);
+  box-shadow: 0 0 0 3px var(--ls-accent-soft);
+}
+
+/* ---- 下から出るシート（表示設定・トレーニングメニュー）の見出しと「閉じる」 ---- */
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.sheet-close {
+  min-height: 36px;
+  padding: 0 16px;
+}
+
+.sheet-subtitle {
+  margin: 8px 0 -4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ls-line);
+  font-size: 0.95rem;
+}
+
+/* ---- 小さな共通の見た目 ---- */
+.section-label {
+  margin: 0 0 8px;
+  color: var(--ls-accent-ink);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+/* 表示用のラベルは角の小さいタグ（押せるボタンはピル形） */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ls-subtext);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+/* 文字だけの控えめなボタン（サンプル・リセット） */
+.text-link-button {
+  min-height: 40px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ls-subtext);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.text-link-button.is-danger {
+  color: var(--ls-danger);
+}
+
+/* 開閉の目印（送信プレビュー・種目・履歴）。見出しの行全体で開閉できるので、印（線アイコンの down。16px）は枠のない控えめなボタンにする */
+[data-disclosure-host] {
+  cursor: pointer;
+}
+
+.disclosure-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ls-subtext);
+  cursor: pointer;
+  position: relative;
+}
+
+/* 見た目は 36px の丸、押せるところは 44px */
+.disclosure-toggle::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.disclosure-chevron.ls-icon {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.15s ease;
+}
+
+.disclosure-toggle.is-open .disclosure-chevron {
+  transform: rotate(180deg);
+}
+
+/* 消すボタン（種目・セット）：主張しすぎない小さなピル */
+.ls-button.delete-pill {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 0 16px;
+  border-color: rgba(214, 69, 69, 0.35);
+  background: transparent;
+  font-size: 0.78rem;
+  line-height: 1;
+}
+
+.ls-button.delete-pill:disabled {
+  opacity: 0.35;
+}
+
+/* ---- 暗い表示（index.html の data-ls-dark="auto"。Q キットの色は ui.css が暗くする） ----
+ * 送る前のプレビュー（LINE のトークの見た目）は明るいまま。
+ */
+@media (prefers-color-scheme: dark) {
+  :root[data-ls-dark="auto"] {
+    --kq-secondary: #9cc3d0;
+  }
+
+  :root[data-ls-dark="auto"] .memo-toggle-button {
+    background: rgba(255, 255, 255, 0.06);
+  }
+}
+
+/* 始め方のボタン・開閉の印の線アイコンの大きさ */
+.input-start-icon.ls-icon {
+  width: 24px;
+  height: 24px;
+}
+

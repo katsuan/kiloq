@@ -1,0 +1,3 @@
+// 電波がなくても、一度開いたページは開けるようにする（中身は ConneQt 共通の oqrn/shared/sw-core.js）
+self.CONNEQT_TOOL = "kiloq";
+importScripts("/oqrn/shared/sw-core.js");

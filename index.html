@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ja" data-ls-dark="auto">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>キロっく｜筋トレを記録して、送る</title>
+    <meta name="description" content="キロっく（kiloQ）。筋トレの種目・重さ・回数を記録して、カードで送れます。" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="キロっく｜筋トレを記録して、送る" />
+    <meta property="og:description" content="筋トレの種目・重さ・回数を記録して、カードで送れます。" />
+    <meta property="og:url" content="https://katsuan.github.io/kiloq/" />
+    <meta property="og:site_name" content="キロっく（kiloQ）" />
+    <meta property="og:image" content="https://katsuan.github.io/kiloq/ogp.png?v=20261025" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="キロっく（kiloQ）：筋トレの種目・重さ・回数を記録して、カードで送れる" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#f7f4ef" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
+    <!-- アイコン・ロゴ・OGP は tools/icon.py・tools/ogp.py で作る -->
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="./icon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <!-- 部品（見出しの行・タブ・カード・チップ・入力欄・ボタン・開閉・シート・送る帯・トースト）はおくるんの Q キット。キロっくの CSS より前に読む -->
+    <link rel="stylesheet" href="https://katsuan.github.io/oqrn/shared/ui.css?v=20261117232934" />
+    <link rel="stylesheet" href="./style.css?v=202612052241" />
+    <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+    <script src="https://katsuan.github.io/oqrn/shared/ui.js?v=20261117232934" defer></script>
+    <!-- 週のはじまり（Q 共通の設定。つづく・くるかな・BabyQ とそろう）。草グラフの週と「◯週 連続」に使う -->
+    <script src="https://katsuan.github.io/oqrn/shared/week-start.js?v=20261117232934"></script>
+    <!-- LINE 版の部品（LIFF を起こす・送る・ブラウザ版の案内・URL の片づけ。Q キット。window.LineShareLiff） -->
+    <script src="https://katsuan.github.io/oqrn/shared/liff.js?v=20261117232934" defer></script>
+    <!-- 見出しの右の本人のアイコン（つづく・しょくじと同じ。Q キット。window.QLineMe） -->
+    <script src="https://katsuan.github.io/oqrn/shared/line-me.js?v=20261117232934" defer></script>
+    <!-- これまでに持ち上げた重さの目じるし・進みぐあい・消しても減らない合計（Q キット。window.QMilestones。見た目は ui.css の .ls-goal・.ls-ms） -->
+    <script src="https://katsuan.github.io/oqrn/shared/milestones.js?v=20261117232934" defer></script>
+    <script src="./js/line-config.js?v=202612052241"></script>
+    <script type="module" src="./app.js?v=202612052241"></script>
+    <script src="https://katsuan.github.io/oqrn/shared/tool-share.js?v=20261117232934" data-tool="kiloq" defer></script>
+  </head>
+  <body>
+    <div class="ls-page app-shell">
+      <!-- 見出しは1行：アイコン＋名前（左）と、横長のロゴ（右）。Q キットの見出しの行 -->
+      <header class="ls-brand">
+        <h1 class="ls-brand-name"><img class="ls-brand-icon" src="./icon.svg" alt="" width="28" height="28" />キロっく</h1>
+        <img class="ls-brand-logo" src="./logo.svg" alt="kiloQ" width="66" height="28" />
+      </header>
+      <p class="ls-brand-copy">キロを刻んで、記録を積もう</p>
+      <!-- 知らせは Q キットのトースト（下に数秒）。ui.js が読めないときだけ、ここに出す -->
+      <p class="status-fallback" id="status-fallback" aria-live="polite" hidden></p>
+
+      <nav class="ls-tabs tab-nav" id="tab-nav" role="tablist" aria-label="メインタブ">
+        <button class="ls-tab" data-tab="input" type="button" role="tab" aria-selected="true">入力</button>
+        <button class="ls-tab" data-tab="history" type="button" role="tab" aria-selected="false">履歴</button>
+        <button class="ls-tab" id="tab-button-ranking" data-tab="ranking" type="button" role="tab" aria-selected="false" hidden>
+          ランキング
+        </button>
+      </nav>
+
+      <main class="tab-panels">
+        <!-- 送信プレビューは入力の一番上に置く（入力しながら送る中身を確かめられる） -->
+        <section class="tab-panel" id="tab-preview" hidden></section>
+        <section class="tab-panel" id="tab-input"></section>
+        <section class="tab-panel" id="tab-history" hidden></section>
+        <section class="tab-panel" id="tab-ranking" hidden></section>
+      </main>
+      <!-- 設定（Q のツールの決まり：設定はページの下のここに1つ。アイコンの「あなたの記録」のシートからも開く。q-oqrn の ux.md A7）。中身は app.js の renderSettingsFold -->
+      <details class="ls-fold settings-fold" id="settings">
+        <summary><span class="ls-fold-icon ls-icon" data-icon="settings" aria-hidden="true"></span>設定 <span class="ls-fold-meta">週のはじまり・色</span></summary>
+        <div class="ls-fold-body" id="settings-body"></div>
+      </details>
+      <!-- 「キロっくを紹介する」：おくるんで紹介カードを送る窓口（oqrn/shared/tool-share.js。中身は oqrn/data/hub-links.json） -->
+      <div data-tool-share></div>
+    </div>
+
+    <!-- 下に固定する送る帯（Q キットの ls-sendbar。文字の入力中はキーボードと重ならないよう隠れる） -->
+    <div class="ls-sendbar" id="action-bar">
+      <div class="ls-sendbar-inner">
+        <!-- ブラウザ版（送り先選びが使えないとき）だけ出す。ログインか LINE 版へ移る。入力は持っていく -->
+        <!-- 中身（「ログインして送る」「LINE 版で開く」）は Q キットの shared/liff.js の outsideHelp が入れる（ほかのツールと同じ言葉・動き） -->
+        <div class="ls-outside" id="line-help" hidden></div>
+        <!-- 今日の重さと、次の重さの目じるし（ゾウ・クジラ…）までの棒（app.js の renderGoalBar。中身は Q キットの QMilestones.goalHtml） -->
+        <div class="ls-goal" id="goal-bar" hidden></div>
+        <div class="ls-sendbar-row">
+          <button class="ls-send ls-send-secondary" id="copy-json-button" type="button" hidden>Flex JSONコピー</button>
+          <button class="ls-send is-line is-oqrn" id="share-button" type="button">カードでおくるん</button>
+        </div>
+      </div>
+    </div>
+    <!-- はじめて開いた人にだけ、短い使い方（Q キットの firstTip。「わかった」で消え、この端末では次から出ない） -->
+    <script>
+      addEventListener("load", () => {
+        window.LineShareUI?.firstTip("kiloq", ["部位 → 種目を選んで、重さと回数を入れる", "よくやる組み合わせは「メニュー」に保存できます", "できたら、下の帯からカードで送れます"], document.getElementById("tab-nav"));
+      });
+    </script>
+    <!-- 電波がなくても開けるように（sw.js） -->
+    <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});</script>
+  </body>
+</html>
